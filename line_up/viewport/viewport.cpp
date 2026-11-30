@@ -47,7 +47,8 @@ void DrawThirdPersonViewport(int width, int height, GLuint transformLoc) {
 
     // 2) 안쪽: 하늘색 + 깊이 초기화 후 3인칭으로 다시 그림
     glScissor(innerX, innerY, innerW, innerH);
-    glClearColor(SKY_R, SKY_G, SKY_B, 1.0f);
+    const glm::vec3 skyColor = GetSkyLighting().skyColor; // 낮/밤에 따라 바뀌는 하늘색
+    glClearColor(skyColor.r, skyColor.g, skyColor.b, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
     glDisable(GL_SCISSOR_TEST);
@@ -122,7 +123,8 @@ void DrawMinimap(int width, int height, GLuint transformLoc) {
     glStencilFunc(GL_ALWAYS, 1, 0xFF);
     glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
     glStencilMask(0xFF);
-    DrawCircle(transformLoc, innerR, SKY_R, SKY_G, SKY_B);
+    const glm::vec3 skyColor = GetSkyLighting().skyColor; // 낮/밤에 따라 바뀌는 하늘색
+    DrawCircle(transformLoc, innerR, skyColor.r, skyColor.g, skyColor.b);
 
     // 2) 스텐실 = 1인 곳(안쪽 원)에만 위에서 내려다본 장면을 그림
     glStencilFunc(GL_EQUAL, 1, 0xFF);

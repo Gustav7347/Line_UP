@@ -15,9 +15,9 @@
 // 활주로 번호 "36" 바로 앞(시작점에서 48 들어간 곳)에 놓이도록 맞춤
 const glm::vec3 START_AIRPORT_POS = glm::vec3(0.0f, -0.5f, -48.0f);
 
-// 목적지 공항 기준점: 출발 공항과 같은 모양, 활주로 시작 끝이 Z = 2000
+// 목적지 공항 기준점: 출발 공항과 같은 모양, 활주로 시작 끝이 Z = 6000
 // 비행기가 +Z 로 날아와서 "36" 쪽 끝으로 내려앉아 +Z 방향으로 활주하게 됨
-const glm::vec3 DEST_AIRPORT_POS = glm::vec3(0.0f, -0.5f, 2000.0f);
+const glm::vec3 DEST_AIRPORT_POS = glm::vec3(0.0f, -0.5f, 6000.0f);
 
 void InitAirport();                                                // VAO/VBO 생성
 void DrawAirport(const glm::mat4& viewProj, GLuint transformLoc);  // 출발 + 목적지 공항 그리기

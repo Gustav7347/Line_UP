@@ -15,6 +15,9 @@ static const float DEFAULT_RADIUS = 20.0f; // 3인칭 기본 거리 (클수록 �
 static float cameraRadius = DEFAULT_RADIUS; // +/-: 비행기와의 거리
 static const float ORBIT_PITCH = 15.0f; // 비행기 뒤에서 하늘과 활주로가 함께 보이는 각도
 static constexpr float WORLD_VIEW_DISTANCE = 3200.0f;
+// 3인칭 시선을 비행기보다 이만큼(도) 위로 올림 → 하늘이 더 보여서 해와 달이 화면에 들어옴
+// (0이면 예전처럼 비행기가 화면 가운데. 클수록 비행기가 화면 아래로 내려감)
+static const float THIRD_PERSON_LOOK_UP = 16.0f;
 
 // --- 1인칭: 조종석 위치 (비행기 로컬 좌표) ---
 // 비행기 모델 길이 15 기준: 동체 윗면 바로 위, 기수 쪽에 눈 위치를 둠
@@ -78,7 +81,17 @@ glm::mat4 GetViewMatrixFor(ViewMode mode) {
     glm::vec3 horizontal = -forward * std::cos(orbit) - right * std::sin(orbit);
     glm::vec3 offset = cameraRadius * (
         horizontal * std::cos(pitch) + up * std::sin(pitch));
-    return glm::lookAt(planePosition + offset, planePosition, up);
+    glm::vec3 eye = planePosition + offset;
+
+    // 원근 투영일 때만: 비행기를 보는 방향을 위쪽으로 THIRD_PERSON_LOOK_UP도 들어 올림
+    // (직각 투영은 화면이 좁아서 비행기가 화면 밖으로 나가므로 그대로 둠)
+    glm::vec3 lookDir = glm::normalize(planePosition - eye);
+    if (isPerspective) {
+        glm::vec3 lookUp = glm::normalize(up - glm::dot(up, lookDir) * lookDir); // 시선에 수직인 위쪽
+        float lift = glm::radians(THIRD_PERSON_LOOK_UP);
+        lookDir = std::cos(lift) * lookDir + std::sin(lift) * lookUp;
+    }
+    return glm::lookAt(eye, eye + lookDir, up);
 }
 
 glm::mat4 GetProjectionMatrixFor(ViewMode mode, float aspect) {

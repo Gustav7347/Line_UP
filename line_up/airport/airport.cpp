@@ -84,8 +84,13 @@ static const float cubeVertices[] = {
          -0.5f,  0.5f,  0.5f, -0.5f,  0.5f, -0.5f, -0.5f, -0.5f, -0.5f
 };
 
-// 조명이 아직 없으므로 면마다 밝기를 다르게 곱해서 입체감을 냄 (Front, Back, Top, Bottom, Right, Left)
-static const float faceShade[6] = { 0.85f, 0.70f, 1.00f, 0.50f, 0.80f, 0.65f };
+// 면마다 바깥을 향하는 법선 (Front, Back, Top, Bottom, Right, Left 순서, 면당 6정점)
+// 셰이더가 이 법선과 햇빛 방향으로 밝기를 계산함 (예전 faceShade 대신)
+static const float faceNormals[6][3] = {
+    { 0.0f, 0.0f, 1.0f },{ 0.0f, 0.0f, -1.0f },{ 0.0f, 1.0f, 0.0f },
+    { 0.0f, -1.0f, 0.0f },{ 1.0f, 0.0f, 0.0f },{ -1.0f, 0.0f, 0.0f }
+};
+static GLuint cubeNormalVBO;
 
 void InitAirport() {
     glGenVertexArrays(1, &cubeVAO);
@@ -98,8 +103,19 @@ void InitAirport() {
     glEnableVertexAttribArray(0);
 
     // 색상(location = 1)은 배열을 쓰지 않음 → glVertexAttrib3f 값이 모든 정점에 적용됨
-    // 덕분에 셰이더를 바꾸지 않고 상자마다 색을 다르게 줄 수 있음
+    // 덕분에 상자마다 색을 다르게 줄 수 있음
     glDisableVertexAttribArray(1);
+
+    // 법선(location = 2): 햇빛 조명용
+    float normals[36 * 3];
+    for (int v = 0; v < 36; ++v)
+        for (int k = 0; k < 3; ++k)
+            normals[v * 3 + k] = faceNormals[v / 6][k];
+    glGenBuffers(1, &cubeNormalVBO);
+    glBindBuffer(GL_ARRAY_BUFFER, cubeNormalVBO);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(normals), normals, GL_STATIC_DRAW);
+    glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, 0, (void*)0);
+    glEnableVertexAttribArray(2);
 }
 
 // ===== 그리기 도우미 =====
@@ -119,11 +135,9 @@ static void partBox(const glm::mat4& parentMVP, glm::vec3 bottom, glm::vec3 size
     glm::mat4 mvp = parentMVP * model;
     glUniformMatrix4fv(gLoc, 1, GL_FALSE, glm::value_ptr(mvp));
 
-    for (int f = 0; f < 6; ++f) {
-        glm::vec3 c = color * faceShade[f];
-        glVertexAttrib3f(1, c.r, c.g, c.b);
-        glDrawArrays(GL_TRIANGLES, f * 6, 6);
-    }
+    // 면별 밝기는 셰이더의 햇빛 조명이 계산하므로 색 하나로 한 번에 그림
+    glVertexAttrib3f(1, color.r, color.g, color.b);
+    glDrawArrays(GL_TRIANGLES, 0, 36);
 }
 
 // 공항 좌표계(기준점 gBase)에 상자 하나 그리기

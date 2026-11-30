@@ -1,73 +1,174 @@
 #include "map.h"
+#include "airplane.h"
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <glm/gtc/constants.hpp>
+#include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/type_ptr.hpp>
 #include <random>
 #include <vector>
 
 struct MapVertex {
     glm::vec3 position;
-    glm::vec3 color;
+    glm::vec4 color;  // a = 불투명도 (구름만 1보다 작음)
+    glm::vec3 normal; // (0,0,0)이면 조명 없이 원래 색 (선, 해)
+};
+
+// 구름 하나 = 뭉게 덩어리 4개. VBO 안에서 이어진 구간과 중심, 불투명도
+struct Cloud {
+    GLint first;
+    GLsizei count;
+    glm::vec3 center;
 };
 
 static GLuint mapVAO, mapVBO;
-static GLsizei triangleVertexCount, wallVertexCount, skyVertexCount;
-static const glm::vec3 SUN_POSITION(440.0f, 295.0f, DESTINATION_Z + 300.0f);
+static GLsizei triangleVertexCount, wallVertexCount;
+static GLint sunFirst, moonFirst;
+static GLsizei sunVertexCount, moonVertexCount;
+static std::vector<Cloud> clouds;
+static const glm::vec3 UP(0.0f, 1.0f, 0.0f);
+static const glm::vec3 NO_NORMAL(0.0f);
 
 static void AddStrip(std::vector<MapVertex>& vertices, float minX, float maxX,
     float minZ, float maxZ, float y, const glm::vec3& color) {
-    const MapVertex a{{minX, y, minZ}, color};
-    const MapVertex b{{minX, y, maxZ}, color};
-    const MapVertex c{{maxX, y, maxZ}, color};
-    const MapVertex d{{maxX, y, minZ}, color};
-    vertices.insert(vertices.end(), {a, b, c, a, c, d});
+    const glm::vec4 c(color, 1.0f);
+    const MapVertex a{ { minX, y, minZ }, c, UP };
+    const MapVertex b{ { minX, y, maxZ }, c, UP };
+    const MapVertex c2{ { maxX, y, maxZ }, c, UP };
+    const MapVertex d{ { maxX, y, minZ }, c, UP };
+    vertices.insert(vertices.end(), { a, b, c2, a, c2, d });
 }
 
-static void AddSun(std::vector<MapVertex>& vertices) {
+// ===== 해와 달 모양 =====
+// 원점에 XY 평면으로 만들어 두고, 그릴 때 궤도 위치로 옮기면서 비행기 쪽을 보게 돌림.
+// 해/달 자체는 빛을 내는 물체라서 조명을 받지 않음 (법선 0).
+// 바깥 테두리는 알파 0으로 퍼지게 해서 하늘색이 바뀌어도 자연스럽게 섞임.
+static void AddGlowDisc(std::vector<MapVertex>& vertices, float coreRadius, float glowRadius,
+    const glm::vec4& centerColor, const glm::vec4& rimColor, const glm::vec4& glowColor) {
     constexpr int segments = 48;
-    const glm::vec3 skyColor(SKY_R, SKY_G, SKY_B);
-    const glm::vec3 sunColor(1.0f, 0.94f, 0.64f);
-    const glm::vec3 rimColor(1.0f, 0.83f, 0.40f);
+    const glm::vec4 clearGlow(glm::vec3(glowColor), 0.0f);
     for (int i = 0; i < segments; ++i) {
         const float a = glm::two_pi<float>() * i / segments;
         const float b = glm::two_pi<float>() * (i + 1) / segments;
         const glm::vec3 dirA(std::cos(a), std::sin(a), 0.0f);
         const glm::vec3 dirB(std::cos(b), std::sin(b), 0.0f);
-        const MapVertex innerA{SUN_POSITION + dirA * 42.0f, rimColor};
-        const MapVertex innerB{SUN_POSITION + dirB * 42.0f, rimColor};
-        const MapVertex outerA{SUN_POSITION + dirA * 115.0f, skyColor};
-        const MapVertex outerB{SUN_POSITION + dirB * 115.0f, skyColor};
+        const MapVertex innerA{ dirA * coreRadius, rimColor, NO_NORMAL };
+        const MapVertex innerB{ dirB * coreRadius, rimColor, NO_NORMAL };
+        const MapVertex glowA{ dirA * (coreRadius * 1.08f), glowColor, NO_NORMAL };
+        const MapVertex glowB{ dirB * (coreRadius * 1.08f), glowColor, NO_NORMAL };
+        const MapVertex outerA{ dirA * glowRadius, clearGlow, NO_NORMAL };
+        const MapVertex outerB{ dirB * glowRadius, clearGlow, NO_NORMAL };
         vertices.insert(vertices.end(), {
-            {SUN_POSITION, sunColor}, innerB, innerA,
-            innerA, innerB, outerA, innerB, outerB, outerA
-        });
+            { glm::vec3(0.0f), centerColor, NO_NORMAL }, innerA, innerB,
+            innerA, glowA, innerB, innerB, glowA, glowB,
+            glowA, outerA, glowB, glowB, outerA, outerB
+            });
     }
 }
 
+// 달 표면의 어두운 무늬 (원판보다 살짝 앞에 그림)
+static void AddMoonSpot(std::vector<MapVertex>& vertices, glm::vec2 center, float radius) {
+    constexpr int segments = 20;
+    const glm::vec4 spotColor(0.70f, 0.72f, 0.76f, 1.0f);
+    const glm::vec3 c(center, -0.5f); // -Z = 비행기 쪽 앞면
+    for (int i = 0; i < segments; ++i) {
+        const float a = glm::two_pi<float>() * i / segments;
+        const float b = glm::two_pi<float>() * (i + 1) / segments;
+        vertices.insert(vertices.end(), {
+            { c, spotColor, NO_NORMAL },
+            { c + glm::vec3(std::cos(a), std::sin(a), 0.0f) * radius, spotColor, NO_NORMAL },
+            { c + glm::vec3(std::cos(b), std::sin(b), 0.0f) * radius, spotColor, NO_NORMAL }
+            });
+    }
+}
+
+static void AddSunAndMoon(std::vector<MapVertex>& vertices) {
+    sunFirst = static_cast<GLint>(vertices.size());
+    AddGlowDisc(vertices, 150.0f, 420.0f,
+        { 1.0f, 0.97f, 0.75f, 1.0f }, { 1.0f, 0.85f, 0.42f, 1.0f }, { 1.0f, 0.80f, 0.40f, 0.75f });
+    sunVertexCount = static_cast<GLsizei>(vertices.size()) - sunFirst;
+
+    moonFirst = static_cast<GLint>(vertices.size());
+    AddGlowDisc(vertices, 110.0f, 260.0f,
+        { 0.93f, 0.94f, 0.97f, 1.0f }, { 0.86f, 0.88f, 0.93f, 1.0f }, { 0.70f, 0.76f, 0.95f, 0.35f });
+    AddMoonSpot(vertices, { -35.0f, 25.0f }, 26.0f);
+    AddMoonSpot(vertices, { 30.0f, -20.0f }, 20.0f);
+    AddMoonSpot(vertices, { 10.0f, 45.0f }, 13.0f);
+    moonVertexCount = static_cast<GLsizei>(vertices.size()) - moonFirst;
+}
+
+// ===== 낮/밤 주기 =====
+static float dayPhase = START_PHASE; // 0~1: 한 바퀴 중 지금 위치 (0 = 해가 동쪽 지평선)
+
+void UpdateDayNight(float deltaTime) {
+    dayPhase = std::fmod(dayPhase + deltaTime / DAY_NIGHT_PERIOD, 1.0f);
+}
+
+// 궤도: 동쪽(+X)에서 떠서 목적지(+Z) 쪽 하늘을 지나 서쪽(-X)으로 짐
+glm::vec3 GetSunDirection() {
+    const float angle = glm::two_pi<float>() * dayPhase;
+    const float tilt = glm::radians(ORBIT_TILT_DEG);
+    const glm::vec3 overhead(0.0f, std::cos(tilt), std::sin(tilt)); // 해가 가장 높을 때 방향
+    return glm::normalize(std::cos(angle) * glm::vec3(1.0f, 0.0f, 0.0f) + std::sin(angle) * overhead);
+}
+
+SkyLighting GetSkyLighting() {
+    const glm::vec3 sunDir = GetSunDirection();
+    const glm::vec3 moonDir = -sunDir;
+    const float sunHeight = sunDir.y; // 지평선 위 높이 (-0.5 ~ 0.5, 기울기 60도일 때)
+
+    SkyLighting sky;
+    // 낮 정도: 해가 지평선 조금 아래 ~ 꽤 위에 있을 때 사이에서 부드럽게 0 → 1
+    const float day = glm::smoothstep(-0.12f, 0.18f, sunHeight);
+    // 노을 정도: 해가 지평선 근처일 때 가장 큼
+    const float dusk = std::exp(-(sunHeight * sunHeight) / (0.12f * 0.12f));
+
+    if (sunHeight > 0.0f) {
+        // 해가 떠 있으면 햇빛. 낮을수록 주황빛이 되고, 지평선에 닿으면 0으로 꺼짐 → 그림자가 길어지면서 옅어짐
+        sky.lightDir = sunDir;
+        const glm::vec3 color = glm::mix(SUNSET_LIGHT_COLOR, SUN_LIGHT_COLOR, glm::smoothstep(0.0f, 0.25f, sunHeight));
+        sky.lightColor = color * glm::smoothstep(0.0f, 0.08f, sunHeight);
+    }
+    else {
+        // 해가 지면 반대편의 달빛 (약하게)
+        sky.lightDir = moonDir;
+        sky.lightColor = MOON_LIGHT_COLOR * glm::smoothstep(0.0f, 0.08f, moonDir.y);
+    }
+
+    // 주변광: 낮에는 기존 값, 밤에는 어둡고 푸르게
+    sky.ambientUp = glm::mix(glm::vec3(0.16f, 0.18f, 0.28f), glm::vec3(0.72f, 0.75f, 0.80f), day);
+    sky.ambientDown = glm::mix(glm::vec3(0.08f, 0.09f, 0.15f), glm::vec3(0.50f, 0.50f, 0.55f), day);
+
+    // 하늘색: 밤(남색) ↔ 낮(하늘색), 해가 지평선 근처면 노을색을 섞음
+    const glm::vec3 daySky(SKY_R, SKY_G, SKY_B);
+    const glm::vec3 nightSky(0.03f, 0.04f, 0.12f);
+    const glm::vec3 duskSky(0.93f, 0.52f, 0.34f);
+    sky.skyColor = glm::mix(glm::mix(nightSky, daySky, day), duskSky, dusk * 0.7f);
+    return sky;
+}
+
+// 타원체 뭉게 덩어리. 밝고 어두운 면은 셰이더의 햇빛 조명이 계산함
 static void AddCloudPuff(std::vector<MapVertex>& vertices, const glm::vec3& center,
-    const glm::vec3& size) {
+    const glm::vec3& size, float alpha) {
     constexpr int rings = 8;
     constexpr int sectors = 12;
-    const glm::vec3 lightDirection = glm::normalize(SUN_POSITION - center);
-    const glm::vec3 shadow(0.75f, 0.81f, 0.89f);
-    const glm::vec3 white(1.0f, 0.99f, 0.96f);
+    const glm::vec4 white(1.0f, 0.99f, 0.96f, alpha);
     auto vertex = [&](int ring, int sector) {
         const float latitude = glm::pi<float>() * ring / rings;
         const float longitude = glm::two_pi<float>() * sector / sectors;
         const glm::vec3 direction(std::sin(latitude) * std::cos(longitude),
             std::cos(latitude), std::sin(latitude) * std::sin(longitude));
-        const float light = glm::clamp(0.58f + 0.22f * direction.y
-            + 0.20f * glm::dot(direction, lightDirection), 0.0f, 1.0f);
-        return MapVertex{center + direction * size, glm::mix(shadow, white, light)};
-    };
+        // 타원체 법선 = 방향 / 크기 (정규화는 셰이더에서)
+        return MapVertex{ center + direction * size, white, direction / size };
+        };
     for (int ring = 0; ring < rings; ++ring) {
         for (int sector = 0; sector < sectors; ++sector) {
             const MapVertex a = vertex(ring, sector);
             const MapVertex b = vertex(ring + 1, sector);
             const MapVertex c = vertex(ring + 1, sector + 1);
             const MapVertex d = vertex(ring, sector + 1);
-            vertices.insert(vertices.end(), {a, b, c, a, c, d});
+            vertices.insert(vertices.end(), { a, b, c, a, c, d });
         }
     }
 }
@@ -78,16 +179,30 @@ static void AddClouds(std::vector<MapVertex>& vertices) {
     const glm::vec3 high = CLOUD_REGION_MAX - margin;
     std::mt19937 random(7347);
     std::uniform_real_distribution<float> fraction(0.15f, 0.85f);
+
+    // 기존과 같은 밀도(2000마다 6줄)로 z = 6000까지 18줄 x 4칸 = 구름 72개
+    constexpr int rows = 18;
+    constexpr int cols = 4;
+
+    // 불투명도: 0.1 ~ 0.9를 구름 수만큼 서로 다른 값으로 나눈 뒤 섞음 → 구름마다 전부 다름
+    std::vector<float> alphas(rows * cols);
+    for (int i = 0; i < rows * cols; ++i)
+        alphas[i] = 0.1f + 0.8f * i / (rows * cols - 1);
+    std::shuffle(alphas.begin(), alphas.end(), random);
+
     // 구역마다 중심 위치를 조금씩 바꾸고 시작할 때 한 번만 만든다.
-    for (int row = 0; row < 6; ++row) {
-        for (int col = 0; col < 4; ++col) {
-            const glm::vec3 factor((col + fraction(random)) / 4.0f, fraction(random),
-                (row + fraction(random)) / 6.0f);
+    for (int row = 0; row < rows; ++row) {
+        for (int col = 0; col < cols; ++col) {
+            const glm::vec3 factor((col + fraction(random)) / cols, fraction(random),
+                (row + fraction(random)) / rows);
             const glm::vec3 center = glm::mix(low, high, factor);
-            AddCloudPuff(vertices, center, {43.0f, 17.0f, 32.0f});
-            AddCloudPuff(vertices, center + glm::vec3(-36.0f, -5.0f, 4.0f), {33.0f, 12.0f, 26.0f});
-            AddCloudPuff(vertices, center + glm::vec3(31.0f, -4.0f, 9.0f), {29.0f, 12.0f, 25.0f});
-            AddCloudPuff(vertices, center + glm::vec3(8.0f, 7.0f, -12.0f), {26.0f, 18.0f, 23.0f});
+            const float alpha = alphas[row * cols + col];
+            const GLint first = static_cast<GLint>(vertices.size());
+            AddCloudPuff(vertices, center, { 43.0f, 17.0f, 32.0f }, alpha);
+            AddCloudPuff(vertices, center + glm::vec3(-36.0f, -5.0f, 4.0f), { 33.0f, 12.0f, 26.0f }, alpha);
+            AddCloudPuff(vertices, center + glm::vec3(31.0f, -4.0f, 9.0f), { 29.0f, 12.0f, 25.0f }, alpha);
+            AddCloudPuff(vertices, center + glm::vec3(8.0f, 7.0f, -12.0f), { 26.0f, 18.0f, 23.0f }, alpha);
+            clouds.push_back({ first, static_cast<GLsizei>(vertices.size()) - first, center });
         }
     }
 }
@@ -110,22 +225,21 @@ void InitMap() {
     triangleVertexCount = static_cast<GLsizei>(vertices.size());
 
     // 비행 범위의 좌우 경계를 활주로 구간에 선으로 표시한다.
-    const glm::vec3 wallColor(0.72f, 0.37f, 0.16f);
+    const glm::vec4 wallColor(0.72f, 0.37f, 0.16f, 1.0f);
     constexpr float wallGuideHeight = 240.0f;
     for (float x : {-FLIGHT_HALF_WIDTH, FLIGHT_HALF_WIDTH}) {
         for (float y : {0.0f, 80.0f, 160.0f, wallGuideHeight}) {
-            vertices.push_back({{x, y, RUNWAY_START_Z}, wallColor});
-            vertices.push_back({{x, y, DESTINATION_Z}, wallColor});
+            vertices.push_back({ { x, y, RUNWAY_START_Z }, wallColor, NO_NORMAL });
+            vertices.push_back({ { x, y, DESTINATION_Z }, wallColor, NO_NORMAL });
         }
         for (float z = RUNWAY_START_Z; z <= DESTINATION_Z; z += 100.0f) {
-            vertices.push_back({{x, GROUND_Y, z}, wallColor});
-            vertices.push_back({{x, wallGuideHeight, z}, wallColor});
+            vertices.push_back({ { x, GROUND_Y, z }, wallColor, NO_NORMAL });
+            vertices.push_back({ { x, wallGuideHeight, z }, wallColor, NO_NORMAL });
         }
     }
     wallVertexCount = static_cast<GLsizei>(vertices.size()) - triangleVertexCount;
-    AddSun(vertices);
+    AddSunAndMoon(vertices);
     AddClouds(vertices);
-    skyVertexCount = static_cast<GLsizei>(vertices.size()) - triangleVertexCount - wallVertexCount;
 
     glGenVertexArrays(1, &mapVAO);
     glBindVertexArray(mapVAO);
@@ -134,8 +248,10 @@ void InitMap() {
     glBufferData(GL_ARRAY_BUFFER, vertices.size() * sizeof(MapVertex), vertices.data(), GL_STATIC_DRAW);
     glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(MapVertex), reinterpret_cast<const void*>(offsetof(MapVertex, position)));
     glEnableVertexAttribArray(0);
-    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(MapVertex), reinterpret_cast<const void*>(offsetof(MapVertex, color)));
+    glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, sizeof(MapVertex), reinterpret_cast<const void*>(offsetof(MapVertex, color)));
     glEnableVertexAttribArray(1);
+    glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, sizeof(MapVertex), reinterpret_cast<const void*>(offsetof(MapVertex, normal)));
+    glEnableVertexAttribArray(2);
 }
 
 void DrawMap(const glm::mat4& viewProj, GLuint transformLoc) {
@@ -145,8 +261,60 @@ void DrawMap(const glm::mat4& viewProj, GLuint transformLoc) {
     glDrawArrays(GL_LINES, triangleVertexCount, wallVertexCount);
 }
 
+// 해와 달: 비행기를 중심으로 ORBIT_RADIUS만큼 떨어진 곳에, 원판이 비행기 쪽을 보게 그림
+static void DrawSkyBody(const glm::mat4& viewProj, GLuint transformLoc,
+    const glm::vec3& center, const glm::vec3& direction, GLint first, GLsizei count) {
+    if (direction.y < -0.08f) return; // 지평선 아래로 완전히 내려가면 그리지 않음
+    const glm::vec3 position = center + direction * ORBIT_RADIUS;
+    // lookAt의 역행렬 = 원점에서 position으로 옮기고 -Z가 center를 보게 하는 모델 행렬
+    const glm::mat4 model = glm::inverse(glm::lookAt(position, center, glm::vec3(0.0f, 1.0f, 0.0f)));
+    const glm::mat4 mvp = viewProj * model;
+    glUniformMatrix4fv(transformLoc, 1, GL_FALSE, glm::value_ptr(mvp));
+    glDrawArrays(GL_TRIANGLES, first, count);
+}
+
 void DrawSky(const glm::mat4& viewProj, GLuint transformLoc) {
+    glBindVertexArray(mapVAO);
+    const glm::vec3 center = GetAirplanePosition();
+    const glm::vec3 sunDir = GetSunDirection();
+
+    // 빛 번짐(가장자리 알파 0)이 하늘색과 섞이도록 블렌딩. 깊이는 쓰지 않아 뒤의 물체를 가리지 않음
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glDepthMask(GL_FALSE);
+    DrawSkyBody(viewProj, transformLoc, center, sunDir, sunFirst, sunVertexCount);
+    DrawSkyBody(viewProj, transformLoc, center, -sunDir, moonFirst, moonVertexCount);
+    glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND);
+}
+
+// 반투명 구름: 불투명한 물체를 다 그린 뒤 마지막에 그려야 뒤의 물체가 비쳐 보임
+void DrawClouds(const glm::mat4& viewProj, GLuint transformLoc) {
     glUniformMatrix4fv(transformLoc, 1, GL_FALSE, glm::value_ptr(viewProj));
     glBindVertexArray(mapVAO);
-    glDrawArrays(GL_TRIANGLES, triangleVertexCount + wallVertexCount, skyVertexCount);
+
+    // 먼 구름부터 그려야 앞 구름 너머로 뒤 구름이 제대로 비침 (클립 좌표 z = 카메라에서의 깊이)
+    std::vector<std::pair<float, const Cloud*>> order;
+    order.reserve(clouds.size());
+    for (const Cloud& cloud : clouds)
+        order.push_back({ (viewProj * glm::vec4(cloud.center, 1.0f)).z, &cloud });
+    std::sort(order.begin(), order.end(),
+        [](const auto& a, const auto& b) { return a.first > b.first; });
+
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    for (const auto& item : order) {
+        const Cloud& cloud = *item.second;
+        // 1) 깊이만 기록: 구름 하나 안에서 덩어리끼리 겹친 곳이 여러 번 섞여 진해지지 않게
+        glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+        glDrawArrays(GL_TRIANGLES, cloud.first, cloud.count);
+        // 2) 가장 앞면만 한 번 색을 섞어서 그림 → 구름마다 정해진 불투명도 그대로
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glDepthMask(GL_FALSE);
+        glDepthFunc(GL_LEQUAL);
+        glDrawArrays(GL_TRIANGLES, cloud.first, cloud.count);
+        glDepthMask(GL_TRUE);
+        glDepthFunc(GL_LESS);
+    }
+    glDisable(GL_BLEND);
 }

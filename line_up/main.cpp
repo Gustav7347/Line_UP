@@ -59,6 +59,7 @@ int main() {
                 glfwGetKey(window, GLFW_KEY_SPACE) == GLFW_PRESS,
                 glfwGetKey(window, GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS ||
                 glfwGetKey(window, GLFW_KEY_RIGHT_CONTROL) == GLFW_PRESS);
+            UpdateDayNight(deltaTime); // 해와 달 공전 (map.cpp, DAY_NIGHT_PERIOD초에 한 바퀴)
             DrawScene();
         }
 
