@@ -7,6 +7,8 @@
 #include "map.h"
 #include "title.h"
 #include "airport.h"
+#include "obstacle.h"
+#include "hud.h"
 
 int main() {
     if (!glfwInit()) return -1;
@@ -35,6 +37,8 @@ int main() {
     InitAirport();  // 출발 공항 VAO 생성
     InitAxis();
     InitMap();
+    InitWeather(); // 비/우박 파티클 (obstacle.cpp)
+    InitItems();   // 황금 구름 + 아이템 (HUD/hud.cpp)
     InitTitle(); // 타이틀 이미지 로드
     glfwSetKeyCallback(window, key_callback);
 
@@ -59,6 +63,8 @@ int main() {
                 glfwGetKey(window, GLFW_KEY_SPACE) == GLFW_PRESS,
                 glfwGetKey(window, GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS ||
                 glfwGetKey(window, GLFW_KEY_RIGHT_CONTROL) == GLFW_PRESS);
+            UpdateWeather(deltaTime);  // 비 구간, 우박 낙하·충돌 (obstacle.cpp)
+            UpdateItems(deltaTime);    // 황금 구름 통과 → 아이템 획득, 아이템 효과 남은 시간 (HUD/hud.cpp)
             UpdateDayNight(deltaTime); // 해와 달 공전 (map.cpp, DAY_NIGHT_PERIOD초에 한 바퀴)
             DrawScene();
         }

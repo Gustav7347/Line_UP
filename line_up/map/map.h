@@ -1,6 +1,7 @@
 #pragma once
 #include <GL/glew.h>
 #include <glm/glm.hpp>
+#include <vector>
 
 inline constexpr float GROUND_Y = 0.0f;
 inline constexpr float FLIGHT_HALF_WIDTH = 500.0f;
@@ -11,6 +12,9 @@ inline const glm::vec3 CLOUD_REGION_MIN(-FLIGHT_HALF_WIDTH, 100.0f, RUNWAY_START
 // 구름은 도착 공항(z = 6000)까지 깔아 둠
 inline constexpr float CLOUD_END_Z = 6000.0f;
 inline const glm::vec3 CLOUD_REGION_MAX(FLIGHT_HALF_WIDTH, 200.0f, CLOUD_END_Z);
+// 구름 높이: 구름(150개)의 중심 높이를 이 범위 안에서 전부 다른 값으로 정함 (map.cpp AddClouds)
+inline constexpr float CLOUD_LOWEST_Y = 85.0f;
+inline constexpr float CLOUD_HIGHEST_Y = 280.0f;
 inline constexpr float SKY_R = 0.5f, SKY_G = 0.7f, SKY_B = 0.9f;
 
 // ===== 해와 달 (낮/밤 주기) =====
@@ -31,14 +35,28 @@ struct SkyLighting {
     glm::vec3 lightColor;   // 그 광원의 빛 (세기 포함, 지평선 근처에서는 0에 가까움)
     glm::vec3 ambientUp;    // 위를 보는 면의 주변광
     glm::vec3 ambientDown;  // 아래를 보는 면의 주변광
-    glm::vec3 skyColor;     // 배경(하늘) 색
+    glm::vec3 skyColor;     // 배경(하늘) 색 (미니맵 배경)
+    float dayAmount;        // 0 = 밤, 1 = 낮 (스카이박스에서 낮/밤 하늘을 섞는 비율)
+    float duskAmount;       // 해가 지평선 근처일수록 1 (노을)
 };
 
 void UpdateDayNight(float deltaTime); // 시간 진행 (main 루프에서 매 프레임)
 SkyLighting GetSkyLighting();
 glm::vec3 GetSunDirection();          // 비행기 → 해 방향 (달은 그 반대)
 
+// 먹구름 덩어리 하나 (타원체). 우박 구간 먹구름: 우박이 이 안에서 생겨서 떨어짐 (obstacle.cpp)
+struct CloudPuff {
+    glm::vec3 center;
+    glm::vec3 size; // 반지름 (X, Y, Z)
+};
+const std::vector<CloudPuff>& GetDarkCloudPuffs();
+// 낙뢰 구간 먹구름 덩어리. 번개가 이 구름 아래에서 내리침 (obstacle.cpp)
+const std::vector<CloudPuff>& GetLightningCloudPuffs();
+// z가 minZ ~ maxZ인 구름들 중 가장 높은 구름 꼭대기 높이 (비가 이 아래로만 내림, obstacle.cpp)
+float GetHighestCloudTop(float minZ, float maxZ);
+
 void InitMap();
 void DrawMap(const glm::mat4& viewProj, GLuint transformLoc);
-void DrawSky(const glm::mat4& viewProj, GLuint transformLoc);    // 해와 달 (가장 먼저)
+void DrawSkybox(const glm::mat4& viewProj);                      // 스카이박스 하늘 (맨 처음, 해와 달보다 먼저)
+void DrawSky(const glm::mat4& viewProj, GLuint transformLoc);    // 해와 달 (스카이박스 다음)
 void DrawClouds(const glm::mat4& viewProj, GLuint transformLoc); // 반투명 구름 (가장 마지막)

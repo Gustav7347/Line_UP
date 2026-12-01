@@ -1,4 +1,5 @@
 #include "airplane.h"
+#include "hud.h" // 로켓 부스터 아이템 속도 배율
 #include "airport.h" // DrawAirlinerModel
 #include "map.h"
 #include <algorithm>
@@ -171,7 +172,7 @@ void UpdateAirplane(float deltaTime, bool ascend, bool descend,
     const float maxX = FLIGHT_HALF_WIDTH - extent.x;
     airplanePosition.x = std::clamp(airplanePosition.x, minX, maxX);
 
-    glm::vec3 travel = GetAirplaneForward() * flightSpeed * deltaTime;
+    glm::vec3 travel = GetAirplaneForward() * flightSpeed * GetRocketSpeedMultiplier() * deltaTime; // 로켓 부스터 사용 중이면 빨라짐 (HUD/hud.cpp)
     const float nextX = airplanePosition.x + travel.x;
     if ((travel.x > 0.0f && nextX >= maxX) || (travel.x < 0.0f && nextX <= minX)) {
         const float wallX = travel.x > 0.0f ? maxX : minX;
