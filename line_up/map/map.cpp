@@ -189,6 +189,79 @@ static void AddCloudPuff(std::vector<MapVertex>& vertices, const glm::vec3& cent
     }
 }
 
+// ===== 구름 모양: 구름마다 모양 종류, 덩어리 수·크기·배치, 방향, 크기가 전부 다름 =====
+// 뭉게구름(위로 봉긋), 넓게 퍼진 층구름, 높이 솟은 탑 구름, 길게 늘어진 구름, 작은 조각들이 모인 구름
+enum class CloudShape { Cumulus, Flat, Tower, Stretched, Scattered, Count };
+
+static std::vector<CloudPuff> MakeCloudShape(const glm::vec3& center, std::mt19937& random) {
+    auto rand = [&](float a, float b) { return std::uniform_real_distribution<float>(a, b)(random); };
+    const CloudShape shape = static_cast<CloudShape>(random() % static_cast<unsigned>(CloudShape::Count));
+    const float scale = rand(0.65f, 1.35f);      // 구름 전체 크기
+    const float turn = rand(0.0f, glm::two_pi<float>()); // 위에서 봤을 때 돌린 방향
+    const float c = std::cos(turn), sn = std::sin(turn);
+    std::vector<CloudPuff> local; // 구름 중심 기준 (돌리기 전)
+    switch (shape) {
+    case CloudShape::Cumulus: { // 납작한 바닥 + 위로 봉긋한 덩어리들
+        local.push_back({ glm::vec3(0.0f), glm::vec3(rand(40, 52), rand(14, 18), rand(30, 38)) });
+        const int bumps = 3 + static_cast<int>(random() % 3);
+        for (int i = 0; i < bumps; ++i) {
+            const float a = glm::two_pi<float>() * i / bumps + rand(-0.4f, 0.4f);
+            const float r = rand(12, 30);
+            local.push_back({ glm::vec3(std::cos(a) * r, rand(6, 16), std::sin(a) * r * 0.7f),
+                glm::vec3(rand(18, 28), rand(14, 22), rand(16, 24)) });
+        }
+        local.push_back({ glm::vec3(rand(-8, 8), rand(16, 24), rand(-6, 6)), glm::vec3(rand(16, 22), rand(14, 20), rand(14, 20)) }); // 꼭대기
+        break;
+    }
+    case CloudShape::Flat: { // 얇고 넓게 퍼진 구름
+        const int n = 4 + static_cast<int>(random() % 3);
+        for (int i = 0; i < n; ++i)
+            local.push_back({ glm::vec3(rand(-55, 55), rand(-3, 3), rand(-40, 40)),
+                glm::vec3(rand(30, 48), rand(8, 12), rand(24, 38)) });
+        break;
+    }
+    case CloudShape::Tower: { // 아래는 넓고 위로 높이 솟음
+        local.push_back({ glm::vec3(0.0f, -6.0f, 0.0f), glm::vec3(rand(34, 44), rand(12, 16), rand(28, 36)) });
+        const int levels = 3 + static_cast<int>(random() % 2);
+        for (int i = 1; i <= levels; ++i) {
+            const float k = 1.0f - 0.16f * i;
+            local.push_back({ glm::vec3(rand(-8, 8), 12.0f * i, rand(-6, 6)),
+                glm::vec3(rand(26, 34) * k, rand(17, 22), rand(24, 30) * k) }); // 위아래 덩어리가 많이 겹쳐서 한 덩어리처럼
+        }
+        local.push_back({ glm::vec3(rand(-10, 10), 12.0f * levels + 6.0f, 0.0f), glm::vec3(rand(22, 28), rand(12, 15), rand(18, 22)) }); // 꼭대기
+        break;
+    }
+    case CloudShape::Stretched: { // 한쪽으로 길게 늘어진 구름
+        const int n = 5 + static_cast<int>(random() % 3);
+        const float len = rand(110, 160);
+        for (int i = 0; i < n; ++i) {
+            const float t = (i + 0.5f) / n - 0.5f;
+            const float fat = 1.0f - std::abs(t) * 1.1f; // 가운데가 두껍고 양 끝은 가늘게
+            local.push_back({ glm::vec3(t * len, rand(-3, 5) + 6.0f * fat, rand(-8, 8)),
+                glm::vec3(rand(22, 30), rand(9, 15) * (0.6f + fat), rand(16, 22) * (0.6f + fat)) });
+        }
+        break;
+    }
+    default: { // 작은 조각 여러 개가 흩어진 구름
+        const int n = 5 + static_cast<int>(random() % 4);
+        for (int i = 0; i < n; ++i)
+            local.push_back({ glm::vec3(rand(-60, 60), rand(-10, 12), rand(-45, 45)),
+                glm::vec3(rand(12, 22), rand(8, 14), rand(10, 18)) });
+        break;
+    }
+    }
+    std::vector<CloudPuff> puffs;
+    for (const CloudPuff& p : local) {
+        const glm::vec3 o = p.center * scale;
+        // y축으로 돌림. 덩어리(타원체)는 축이 고정이라 반지름 X/Z를 각도에 맞게 섞어서 비슷하게 맞춤
+        const float c2 = c * c, s2 = sn * sn;
+        const glm::vec3 size(std::sqrt(p.size.x * p.size.x * c2 + p.size.z * p.size.z * s2), p.size.y,
+            std::sqrt(p.size.x * p.size.x * s2 + p.size.z * p.size.z * c2));
+        puffs.push_back({ center + glm::vec3(o.x * c - o.z * sn, o.y, o.x * sn + o.z * c), size * scale });
+    }
+    return puffs;
+}
+
 static void AddClouds(std::vector<MapVertex>& vertices) {
     const glm::vec3 margin(90.0f, 26.0f, 140.0f);
     const glm::vec3 low = CLOUD_REGION_MIN + margin;
@@ -197,8 +270,8 @@ static void AddClouds(std::vector<MapVertex>& vertices) {
     std::mt19937 random(std::random_device{}());
     std::uniform_real_distribution<float> fraction(0.15f, 0.85f);
 
-    // z = 6000까지 30줄 x 5칸 = 구름 150개 (예전 18줄 x 4칸 = 72개의 약 2배). rows, cols만 바꾸면 수 조절
-    constexpr int rows = 30;
+    // z = 9800까지 58줄 x 5칸 = 구름 290개 (z 8500까지 50줄일 때와 같은 촘촘함). rows, cols만 바꾸면 수 조절
+    constexpr int rows = 58;
     constexpr int cols = 5;
 
     // 불투명도: 0.1 ~ 0.9를 구름 수만큼 서로 다른 값으로 나눈 뒤 섞음 → 구름마다 전부 다름
@@ -230,12 +303,7 @@ static void AddClouds(std::vector<MapVertex>& vertices) {
             const glm::vec3 color = stormCloud ? STORM_CLOUD_COLOR : (hailCloud ? DARK_CLOUD_COLOR : WHITE_CLOUD_COLOR);
             if (dark) alpha = DARK_CLOUD_MIN_ALPHA + (1.0f - DARK_CLOUD_MIN_ALPHA) * alpha;
             const GLint first = static_cast<GLint>(vertices.size());
-            const CloudPuff puffs[4] = {
-                { center,{ 43.0f, 17.0f, 32.0f } },
-                { center + glm::vec3(-36.0f, -5.0f, 4.0f),{ 33.0f, 12.0f, 26.0f } },
-                { center + glm::vec3(31.0f, -4.0f, 9.0f),{ 29.0f, 12.0f, 25.0f } },
-                { center + glm::vec3(8.0f, 7.0f, -12.0f),{ 26.0f, 18.0f, 23.0f } },
-            };
+            const std::vector<CloudPuff> puffs = MakeCloudShape(center, random); // 구름마다 다른 모양
             for (const CloudPuff& puff : puffs) {
                 AddCloudPuff(vertices, puff.center, puff.size, alpha, color);
                 if (hailCloud) darkCloudPuffs.push_back(puff);

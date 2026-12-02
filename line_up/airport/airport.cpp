@@ -1,4 +1,11 @@
 #include "airport.h"
+#include "airplane.h" // 비행기 위치 (도착 공항 화살표 크기)
+#include "map.h"      // 낮/밤 (접근등 빛 세기)
+#include <GL/glfw3.h> // glfwGetTime (화살표 둥둥, 접근등 깜빡임)
+#include <cmath>
+#include <cstddef>
+#include <vector>
+#include <glm/gtc/constants.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/type_ptr.hpp>
 
@@ -61,6 +68,18 @@ static const glm::vec3 COLOR_LIGHT_START = glm::vec3(0.20f, 1.00f, 0.30f); // �
 static const glm::vec3 COLOR_LIGHT_END = glm::vec3(1.00f, 0.20f, 0.20f); // 활주로 끝 (빨강)
 static const glm::vec3 COLOR_LIGHT_TAXI = glm::vec3(0.20f, 0.40f, 1.00f); // 유도로 등 (파랑)
 static const glm::vec3 COLOR_LIGHT_APPR = glm::vec3(1.00f, 1.00f, 0.85f); // 진입등 (흰색)
+static const glm::vec3 COLOR_GREEN_LAMP = glm::vec3(0.35f, 1.00f, 0.45f); // 도착 공항 초록 접근등 (스스로 빛남)
+
+// ===== 도착 공항 초록 접근등 (하늘에서 보면 활주로를 가리키는 화살표 모양) =====
+// 도착 공항 활주로 앞쪽(-Z) 땅에 초록 등을 화살표 모양으로 세움: 화살촉 끝이 활주로 바로 앞, 몸통이 뒤로 길게
+// 공항 좌표계 (x, z), 활주로 시작 끝 = (0, 0)
+static const float ARROW_TIP_Z = -12.0f;        // 화살촉 끝
+static const float ARROW_HEAD_LENGTH = 55.0f;   // 화살촉 길이 (Z)
+static const float ARROW_HEAD_HALF_WIDTH = 42.0f; // 화살촉 반 폭 (X)
+static const float ARROW_TAIL_Z = -320.0f;      // 몸통 끝
+static const float APPROACH_GRASS_Z0 = -340.0f; // 접근등이 놓이는 잔디 (공항 잔디 앞쪽에 이어 붙임)
+static const float APPROACH_GRASS_Z1 = -149.0f;
+static const float APPROACH_GRASS_WIDTH = 160.0f;
 
 // 단위 육면체 (-0.5 ~ 0.5), 면당 삼각형 2개 = 6정점, 총 36정점 (airplane.cpp와 같은 순서)
 static const float cubeVertices[] = {
@@ -92,6 +111,8 @@ static const float faceNormals[6][3] = {
 };
 static GLuint cubeNormalVBO;
 
+static void buildApproachLamps(); // 도착 공항 초록 접근등 위치 (아래 접근등 부분)
+
 void InitAirport() {
     glGenVertexArrays(1, &cubeVAO);
     glBindVertexArray(cubeVAO);
@@ -105,6 +126,8 @@ void InitAirport() {
     // 색상(location = 1)은 배열을 쓰지 않음 → glVertexAttrib3f 값이 모든 정점에 적용됨
     // 덕분에 상자마다 색을 다르게 줄 수 있음
     glDisableVertexAttribArray(1);
+
+    buildApproachLamps(); // 도착 공항 초록 접근등 위치
 
     // 법선(location = 2): 햇빛 조명용
     float normals[36 * 3];
@@ -261,6 +284,8 @@ static void drawRunway() {
     }
 
     // 진입등: 활주로 앞쪽(-Z) 잔디 위에 일렬로, 중간중간 가로 막대
+    // (도착 공항은 대신 초록 화살표 접근등: drawGreenApproachLamps)
+    if (gBase == DEST_AIRPORT_POS) return;
     for (float d = 15.0f; d <= 90.0f; d += 15.0f) {
         box(glm::vec3(0.0f, GROUND_TOP, -d), glm::vec3(0.3f, 1.0f, 0.3f), COLOR_POLE);
         lamp(0.0f, -d, GROUND_TOP + 1.0f, COLOR_LIGHT_APPR);
@@ -272,6 +297,38 @@ static void drawRunway() {
             }
         }
     }
+}
+
+// 도착 공항 초록 접근등 위치 (공항 좌표 x, z). 몸통(활주로에서 먼 쪽부터 깜빡이는 빛이 달려옴) + 화살촉
+struct ApproachLamp { glm::vec2 xz; float shaftOrder; }; // shaftOrder: 몸통 등이면 0(활주로 쪽) ~ 1(끝), 화살촉 등이면 -1
+static std::vector<ApproachLamp> approachLamps;
+
+static void buildApproachLamps() {
+    approachLamps.clear();
+    // 몸통: 화살촉 끝에서 뒤로 12 간격
+    for (float z = ARROW_TIP_Z; z >= ARROW_TAIL_Z; z -= 12.0f)
+        approachLamps.push_back({ glm::vec2(0.0f, z), (ARROW_TIP_Z - z) / (ARROW_TIP_Z - ARROW_TAIL_Z) });
+    // 화살촉 양 날개: 끝에서 뒤쪽 바깥으로 비스듬히 (끝 점은 몸통과 겹치므로 빼고)
+    const int steps = 11;
+    for (int side = -1; side <= 1; side += 2)
+        for (int i = 1; i <= steps; ++i) {
+            const float t = (float)i / steps;
+            approachLamps.push_back({ glm::vec2(side * ARROW_HEAD_HALF_WIDTH * t, ARROW_TIP_Z - ARROW_HEAD_LENGTH * t), -1.0f });
+        }
+}
+
+// 초록 등 기둥 + 등 (등은 조명 없이 스스로 밝게: 법선을 끄면 셰이더가 색 그대로 그림)
+static void drawGreenApproachLamps() {
+    // 접근등이 놓일 잔디 (공항 잔디 앞쪽으로 이어서)
+    box(glm::vec3(0.0f, GROUND_TOP - 5.0f, (APPROACH_GRASS_Z0 + APPROACH_GRASS_Z1) * 0.5f),
+        glm::vec3(APPROACH_GRASS_WIDTH, 5.0f, APPROACH_GRASS_Z1 - APPROACH_GRASS_Z0), COLOR_GROUND);
+    for (const ApproachLamp& lamp : approachLamps)
+        box(glm::vec3(lamp.xz.x, GROUND_TOP, lamp.xz.y), glm::vec3(0.3f, 1.0f, 0.3f), COLOR_POLE);
+    glDisableVertexAttribArray(2);
+    glVertexAttrib3f(2, 0.0f, 0.0f, 0.0f);
+    for (const ApproachLamp& lamp : approachLamps)
+        box(glm::vec3(lamp.xz.x, GROUND_TOP + 1.0f, lamp.xz.y), glm::vec3(0.9f, 0.6f, 0.9f), COLOR_GREEN_LAMP);
+    glEnableVertexAttribArray(2);
 }
 
 // ===== 유도로 =====
@@ -467,6 +524,7 @@ static void drawAirportAt(const glm::mat4& viewProj, GLuint loc, glm::vec3 base)
         glm::vec3(GROUND_SIZE, 5.0f, GROUND_SIZE), COLOR_GROUND);
 
     drawRunway();
+    if (base == DEST_AIRPORT_POS) drawGreenApproachLamps();
     drawTaxiways();
     drawTerminalArea();
     drawTower();
@@ -478,7 +536,7 @@ static void drawAirportAt(const glm::mat4& viewProj, GLuint loc, glm::vec3 base)
 // 공항을 감싸는 상자의 8개 꼭짓점이 모두 같은 화면 경계 바깥에 있으면 안 보이는 것으로 판단
 static bool isOutsideView(const glm::mat4& viewProj, glm::vec3 base) {
     const float half = GROUND_SIZE * 0.5f;
-    const glm::vec3 lo = base + glm::vec3(-half, GROUND_TOP - 5.0f, RUNWAY_LENGTH * 0.5f - half);
+    const glm::vec3 lo = base + glm::vec3(-half, GROUND_TOP - 5.0f, APPROACH_GRASS_Z0); // 도착 공항 접근등 잔디까지
     const glm::vec3 hi = base + glm::vec3(half, 55.0f, RUNWAY_LENGTH * 0.5f + half);
 
     int outside[6] = { 0, 0, 0, 0, 0, 0 }; // -x, +x, -y, +y, near, far 쪽 바깥 개수
@@ -506,4 +564,145 @@ void DrawAirport(const glm::mat4& viewProj, GLuint transformLoc) {
         if (isOutsideView(viewProj, airports[i])) continue;
         drawAirportAt(viewProj, transformLoc, airports[i]);
     }
+}
+
+// ==================== 도착 공항 안내: 떠 있는 화살표 + 초록 접근등 빛 ====================
+// 셰이더 정점 형식: 위치, 색, (법선은 끔 → 조명 없이 색 그대로)
+struct GuideVertex {
+    glm::vec3 position;
+    glm::vec4 color;
+};
+static GLuint guideVAO = 0, guideVBO = 0;
+static GLint arrowFirst = 0;  static GLsizei arrowCount = 0;  // 아래를 가리키는 두꺼운 화살표 (높이 1, 끝 = 원점)
+struct LampGlow { GLint first; GLsizei count; float shaftOrder; };
+static std::vector<LampGlow> lampGlows;                        // 접근등마다 빛 번짐 + 땅 비춤
+
+static const glm::vec3 ARROW_FRONT_COLOR(1.00f, 0.42f, 0.12f); // 화살표 앞뒤 면 (주황)
+static const glm::vec3 ARROW_SIDE_COLOR(0.75f, 0.22f, 0.06f);  // 옆면 (진한 주황)
+static const glm::vec3 ARROW_LOCAL_POS(0.0f, 80.0f, 150.0f);   // 가까이 왔을 때 화살표 끝 위치 (도착 공항 좌표, 활주로 위)
+static const float ARROW_FAR_HEIGHT = 330.0f;                  // 멀리 있을 때 화살표 끝 높이 (구름층 위라서 구름에 덜 가려짐)
+static const glm::vec3 GREEN_GLOW(0.30f, 1.00f, 0.42f);
+
+// 아래(-Y)를 가리키는 화살표: 앞뒤 면 + 옆면. 두께 방향 = Z
+static void addArrow(std::vector<GuideVertex>& v) {
+    const glm::vec2 outline[7] = {
+        { 0.0f, 0.0f }, { 0.45f, 0.45f }, { 0.17f, 0.45f }, { 0.17f, 1.1f },
+        { -0.17f, 1.1f }, { -0.17f, 0.45f }, { -0.45f, 0.45f } };
+    const float half = 0.12f;
+    const glm::vec4 front(ARROW_FRONT_COLOR, 1.0f), side(ARROW_SIDE_COLOR, 1.0f);
+    for (float z : { half, -half }) {
+        auto p = [&](int i) { return GuideVertex{ glm::vec3(outline[i], z), front }; };
+        v.insert(v.end(), { p(0), p(1), p(6) });                 // 화살촉
+        v.insert(v.end(), { p(2), p(3), p(4), p(2), p(4), p(5) }); // 몸통
+    }
+    for (int i = 0; i < 7; ++i) {
+        const glm::vec2 a = outline[i], b = outline[(i + 1) % 7];
+        const GuideVertex a0{ glm::vec3(a, half), side }, b0{ glm::vec3(b, half), side };
+        const GuideVertex a1{ glm::vec3(a, -half), side }, b1{ glm::vec3(b, -half), side };
+        v.insert(v.end(), { a0, b0, b1, a0, b1, a1 });
+    }
+}
+
+// 가운데가 밝고 가장자리로 갈수록 0이 되는 원판 (가산 블렌딩이라 색이 곧 빛의 양)
+static void addGlowDisc(std::vector<GuideVertex>& v, const glm::vec3& center, const glm::vec3& axisA, const glm::vec3& axisB,
+    float radius, const glm::vec3& color) {
+    const int segments = 12;
+    for (int i = 0; i < segments; ++i) {
+        const float a = glm::two_pi<float>() * i / segments, b = glm::two_pi<float>() * (i + 1) / segments;
+        v.push_back({ center, glm::vec4(color, 1.0f) });
+        v.push_back({ center + (axisA * std::cos(a) + axisB * std::sin(a)) * radius, glm::vec4(0.0f, 0.0f, 0.0f, 1.0f) });
+        v.push_back({ center + (axisA * std::cos(b) + axisB * std::sin(b)) * radius, glm::vec4(0.0f, 0.0f, 0.0f, 1.0f) });
+    }
+}
+
+static void initDestinationGuides() {
+    std::vector<GuideVertex> v;
+    arrowFirst = 0;
+    addArrow(v);
+    arrowCount = (GLsizei)v.size();
+
+    // 접근등 빛: 등 주위 빛 번짐(세로 원판 2장 십자) + 땅을 초록으로 비추는 둥근 빛
+    const glm::vec3 X(1, 0, 0), Y(0, 1, 0), Z(0, 0, 1);
+    for (const ApproachLamp& lamp : approachLamps) {
+        LampGlow glow{ (GLint)v.size(), 0, lamp.shaftOrder };
+        const glm::vec3 lampPos = DEST_AIRPORT_POS + glm::vec3(lamp.xz.x, GROUND_TOP + 1.3f, lamp.xz.y);
+        const glm::vec3 groundPos = DEST_AIRPORT_POS + glm::vec3(lamp.xz.x, GROUND_TOP + 0.06f, lamp.xz.y);
+        addGlowDisc(v, lampPos, X, Y, 3.2f, GREEN_GLOW * 0.9f);
+        addGlowDisc(v, lampPos, Z, Y, 3.2f, GREEN_GLOW * 0.9f);
+        addGlowDisc(v, groundPos, X, Z, 9.0f, GREEN_GLOW * 0.45f);
+        glow.count = (GLsizei)v.size() - glow.first;
+        lampGlows.push_back(glow);
+    }
+
+    glGenVertexArrays(1, &guideVAO);
+    glBindVertexArray(guideVAO);
+    glGenBuffers(1, &guideVBO);
+    glBindBuffer(GL_ARRAY_BUFFER, guideVBO);
+    glBufferData(GL_ARRAY_BUFFER, v.size() * sizeof(GuideVertex), v.data(), GL_STATIC_DRAW);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(GuideVertex), (void*)offsetof(GuideVertex, position));
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, sizeof(GuideVertex), (void*)offsetof(GuideVertex, color));
+    glEnableVertexAttribArray(1);
+    glDisableVertexAttribArray(2); // 법선 없음 → 조명 없이 색 그대로
+}
+
+void DrawDestinationGuides(const glm::mat4& viewProj, GLuint transformLoc) {
+    if (guideVAO == 0) initDestinationGuides();
+    const float time = (float)glfwGetTime();
+    GLint program = 0;
+    glGetIntegerv(GL_CURRENT_PROGRAM, &program);
+    const GLint fogLoc = glGetUniformLocation(program, "fogAmount");
+    const GLint fogAdditiveLoc = glGetUniformLocation(program, "fogAdditive");
+    float fog = 0.0f;
+    glGetUniformfv(program, fogLoc, &fog);
+
+    glBindVertexArray(guideVAO);
+    glVertexAttrib3f(2, 0.0f, 0.0f, 0.0f);
+
+    // --- 1) 초록 접근등 빛 (가산 블렌딩). 밤일수록 진하게, 몸통은 먼 쪽에서 활주로 쪽으로 밝은 빛이 달려옴 ---
+    const glm::vec3 cameraToLamps = DEST_AIRPORT_POS - GetAirplanePosition();
+    if (glm::dot(cameraToLamps, cameraToLamps) < 3500.0f * 3500.0f) {
+        const float night = 1.0f - GetSkyLighting().dayAmount;
+        const float base = 0.55f + 0.45f * night;
+        const float runner = 1.0f - std::fmod(time * 0.8f, 1.0f); // 1(먼 끝) → 0(활주로 쪽)
+        glUniformMatrix4fv(transformLoc, 1, GL_FALSE, glm::value_ptr(viewProj));
+        glUniform1i(fogAdditiveLoc, GL_TRUE);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_CONSTANT_ALPHA, GL_ONE); // 빛을 더함. 세기는 glBlendColor의 알파로
+        glDepthMask(GL_FALSE);
+        for (const LampGlow& glow : lampGlows) {
+            float strength = base;
+            if (glow.shaftOrder >= 0.0f) {
+                const float pulse = std::max(0.0f, 1.0f - std::fabs(glow.shaftOrder - runner) * 7.0f);
+                strength = base * (0.6f + 0.9f * pulse);
+            }
+            glBlendColor(0.0f, 0.0f, 0.0f, std::min(strength, 1.0f));
+            glDrawArrays(GL_TRIANGLES, glow.first, glow.count);
+        }
+        glDepthMask(GL_TRUE);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glDisable(GL_BLEND);
+        glUniform1i(fogAdditiveLoc, GL_FALSE);
+    }
+
+    // --- 2) 도착 공항 위 화살표: 멀면 작게, 가까울수록 크게. 위아래로 둥둥 + 천천히 돎 ---
+    //     카메라 far(3200)보다 멀어도 보이게 깊이를 잘라 붙이고(DEPTH_CLAMP), 안개에 가려지지 않게 안개를 끔
+//     구름보다 먼저 그려서 구름 뒤에 있으면 반투명한 구름 너머로 흐리게 보임
+    glm::vec3 tip = DEST_AIRPORT_POS + ARROW_LOCAL_POS;
+    const float distance = glm::length(tip - GetAirplanePosition());
+    // 멀 때는 구름층 위에 높이 떠 있다가, 가까이 오면(3000 → 600) 활주로 위로 내려옴
+    tip.y = glm::mix(tip.y, DEST_AIRPORT_POS.y + ARROW_FAR_HEIGHT, glm::smoothstep(600.0f, 3000.0f, distance));
+    // 크기 = 거리의 제곱근에 비례 → 화면에서 보이는 크기는 가까워질수록 커짐 (멀리서도 작게나마 보임)
+    const float size = glm::clamp(4.0f * std::sqrt(distance), 25.0f, 400.0f);
+    glm::mat4 model = glm::translate(glm::mat4(1.0f), tip + glm::vec3(0.0f, 4.0f * std::sin(time * 2.0f) * (size / 30.0f), 0.0f));
+    model = glm::rotate(model, time * 1.2f, glm::vec3(0.0f, 1.0f, 0.0f));
+    model = glm::scale(model, glm::vec3(size));
+    glUniformMatrix4fv(transformLoc, 1, GL_FALSE, glm::value_ptr(viewProj * model));
+    glUniform1f(fogLoc, 0.0f);
+    glEnable(GL_DEPTH_CLAMP);
+    glDepthFunc(GL_LEQUAL);
+    glDrawArrays(GL_TRIANGLES, arrowFirst, arrowCount);
+    glDepthFunc(GL_LESS);
+    glDisable(GL_DEPTH_CLAMP);
+    glUniform1f(fogLoc, fog);
 }

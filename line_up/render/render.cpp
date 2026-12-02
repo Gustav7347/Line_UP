@@ -369,6 +369,9 @@ void DrawWorld(const glm::mat4& viewProj, GLuint transformLoc, bool showSky) {
     // --- 비행기(직육면체) ---
     DrawAirplane(viewProj, transformLoc);
 
+    // --- 도착 공항 안내: 떠 있는 화살표 + 초록 접근등 빛 (airport.cpp). 구름 너머로도 흐리게 보이게 구름 전에. 미니맵에는 안 그림 ---
+    if (showSky) DrawDestinationGuides(viewProj, transformLoc);
+
     // --- 비와 우박 파티클 (obstacle.cpp). 미니맵(showSky = false)에는 안 그림 ---
     if (showSky) DrawWeather(viewProj, transformLoc);
 

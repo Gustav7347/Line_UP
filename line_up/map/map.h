@@ -9,10 +9,10 @@ inline constexpr float RUNWAY_START_Z = 0.0f;
 inline constexpr float DESTINATION_Z = 2000.0f;
 
 inline const glm::vec3 CLOUD_REGION_MIN(-FLIGHT_HALF_WIDTH, 100.0f, RUNWAY_START_Z);
-// 구름은 도착 공항(z = 6000)까지 깔아 둠
-inline constexpr float CLOUD_END_Z = 6000.0f;
+// 구름은 도착 공항(z = 9800, airport.h DEST_AIRPORT_POS)까지 깔아 둠
+inline constexpr float CLOUD_END_Z = 9800.0f;
 inline const glm::vec3 CLOUD_REGION_MAX(FLIGHT_HALF_WIDTH, 200.0f, CLOUD_END_Z);
-// 구름 높이: 구름(150개)의 중심 높이를 이 범위 안에서 전부 다른 값으로 정함 (map.cpp AddClouds)
+// 구름 높이: 구름(250개)의 중심 높이를 이 범위 안에서 전부 다른 값으로 정함 (map.cpp AddClouds)
 inline constexpr float CLOUD_LOWEST_Y = 85.0f;
 inline constexpr float CLOUD_HIGHEST_Y = 280.0f;
 inline constexpr float SKY_R = 0.5f, SKY_G = 0.7f, SKY_B = 0.9f;
@@ -20,7 +20,7 @@ inline constexpr float SKY_R = 0.5f, SKY_G = 0.7f, SKY_B = 0.9f;
 // ===== 해와 달 (낮/밤 주기) =====
 // 해와 달은 비행기를 중심으로 한 원 위에서 서로 정반대 자리에 붙어 같이 돈다.
 // 해가 뜨면 달이 지고, 해가 지면 달이 뜸. 한 바퀴(해 뜸 → 해 짐 → 달 뜸 → 달 짐) = DAY_NIGHT_PERIOD초
-inline constexpr float DAY_NIGHT_PERIOD = 60.0f;   // 게임 안에서 한 바퀴 도는 시간 (초): 낮 30초 + 밤 30초
+inline constexpr float DAY_NIGHT_PERIOD = 90.0f;   // 게임 안에서 한 바퀴 도는 시간 (초): 낮 45초 + 밤 45초 (1분 30초)
 inline constexpr float ORBIT_RADIUS = 2500.0f;     // 해/달까지 거리 (카메라 far 3200 안쪽)
 inline constexpr float ORBIT_TILT_DEG = 66.0f;     // 궤도를 목적지(+Z) 쪽으로 눕혀서 앞쪽 하늘로 지나가게 (가장 높을 때 약 24도)
 inline constexpr float START_PHASE = 1.0f / 12.0f; // 게임 시작 시각: 해가 막 떠서 30도쯤 올라온 아침

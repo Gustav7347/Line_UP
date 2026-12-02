@@ -2,6 +2,7 @@
 #include "airplane.h"
 #include "map.h"
 #include "hud.h"
+#include "airport.h" // 도착 공항 위치 (깜짝 새 떼를 공항 앞까지만)
 
 #include <algorithm>
 #include <cmath>
@@ -15,7 +16,7 @@
 
 // ==================== 조절용 값 ====================
 // --- 비 ---
-static const int   RAIN_DROP_COUNT = 9000;                         // 비행기 주변 상자 안 빗방울 수
+static const int   RAIN_DROP_COUNT = 4000;                         // 비행기 주변 상자 안 빗방울 수 (렉 때문에 9000 → 4000)
 static const glm::vec3 RAIN_BOX_HALF(140.0f, 90.0f, 170.0f);        // 비행기 주변 빗방울 상자 (반 크기)
 static const float RAIN_BOX_AHEAD = 110.0f;                         // 상자 중심을 비행기 앞쪽으로 이만큼
 static const glm::vec3 RAIN_VELOCITY(6.0f, -110.0f, 0.0f);          // 빗방울 낙하 속도 (살짝 옆바람)
@@ -27,9 +28,9 @@ static const float RAIN_MIN_WIDTH = 0.04f;                          // 아주 �
 static const float HAIL_PER_CLOUD_RATE = 12.0f;                      // 먹구름 하나가 초당 떨어뜨리는 우박 수 (클수록 피하기 어려움)
 static const float HAIL_ACTIVE_BEFORE = 900.0f;                     // 비행기가 우박 구간 이만큼 앞에 오면 우박이 내리기 시작
 static const float HAIL_ACTIVE_AFTER = 200.0f;                      // 우박 구간을 이만큼 지나면 더 만들지 않음
-static const float HAIL_START_SPEED = 30.0f;                        // 처음 낙하 속도
-static const float HAIL_GRAVITY = 30.0f;                            // 낙하 가속도
-static const float HAIL_MAX_SPEED = 80.0f;                          // 최대 낙하 속도
+static const float HAIL_START_SPEED = 60.0f;                        // 처음 낙하 속도 (예전 30)
+static const float HAIL_GRAVITY = 60.0f;                            // 낙하 가속도 (예전 30)
+static const float HAIL_MAX_SPEED = 150.0f;                         // 최대 낙하 속도 (예전 80)
 static const float HAIL_MIN_RADIUS = 0.45f, HAIL_MAX_RADIUS = 1.2f; // 우박 반지름 범위 (비행기 길이 15). 하나하나 전부 다른 크기
 static const int   MAX_PARTICLES = 4000;
 
@@ -45,6 +46,16 @@ static const int   MAX_BOLTS = 5;
 static const int   MAX_BOLT_SEGMENTS = 220;           // 번개 하나의 최대 선분 수 (줄기 64 + 가지)
 static const glm::vec3 LIGHTNING_CORE_COLOR(0.92f, 0.95f, 1.0f);  // 번개 심 (거의 흰색)
 static const glm::vec3 LIGHTNING_GLOW_COLOR(0.45f, 0.55f, 1.0f);  // 번개 둘레 빛 (푸른 보라)
+
+// --- 피뢰침 (피뢰침 아이템 사용 중, HUD/hud.cpp IsLightningRodActive) ---
+// 날개 양 끝 위에 작은 막대를 세우고, 낙뢰 구간의 번개 일부가 이 피뢰침으로 내리침
+static const float ROD_STRIKE_CHANCE = 0.6f;                   // 피뢰침이 있을 때 번개가 피뢰침으로 칠 확률
+static const glm::vec3 ROD_BASE_MODEL(14.4f, 2.5f, -1.0f);     // 오른쪽 날개 끝 윗면 (여객기 모델 좌표, 왼쪽은 x 반대)
+static const float ROD_HEIGHT_MODEL = 4.0f;                    // 막대 높이 (모델 좌표, 실제로는 절반 = 2)
+static const float ROD_RADIUS_MODEL = 0.14f;                   // 막대 반지름
+static const float ROD_TIP_RADIUS_MODEL = 0.32f;               // 꼭대기 공 반지름
+static const glm::vec4 ROD_COLOR(0.72f, 0.70f, 0.66f, 1.0f);   // 은색 막대
+static const glm::vec4 ROD_TIP_COLOR(0.95f, 0.72f, 0.30f, 1.0f); // 구리색 꼭대기
 
 // --- 부딪혀서 깨질 때 ---
 static const float HALF_LIFE_TIME = 0.9f;   // 반쪽 두 개가 사라질 때까지 (초)
@@ -110,6 +121,8 @@ struct RainVertex {
 static GLuint hailVAO, hailVBO;
 static GLint sphereFirst, halfFirst;
 static GLsizei sphereCount, halfCount;
+static GLint cylinderFirst;   // 피뢰침 막대 (반지름 1, 높이 0 ~ 1 원기둥 옆면)
+static GLsizei cylinderCount;
 static GLuint rainVAO, rainVBO;
 static std::vector<glm::vec3> rainDrops;
 static std::vector<RainVertex> rainVertices;
@@ -152,6 +165,17 @@ static void InitHailMesh() {
     }
     halfCount = static_cast<GLsizei>(v.size()) - halfFirst;
 
+    // 피뢰침 막대: 원기둥 옆면 (위아래 뚜껑은 공과 날개에 가려짐)
+    cylinderFirst = static_cast<GLint>(v.size());
+    for (int i = 0; i < 8; ++i) {
+        const float a = glm::two_pi<float>() * i / 8, b = glm::two_pi<float>() * (i + 1) / 8;
+        const glm::vec3 na(std::cos(a), 0.0f, std::sin(a)), nb(std::cos(b), 0.0f, std::sin(b));
+        const WeatherVertex a0{ na, na }, b0{ nb, nb };
+        const WeatherVertex a1{ na + glm::vec3(0, 1, 0), na }, b1{ nb + glm::vec3(0, 1, 0), nb };
+        v.insert(v.end(), { a0, a1, b1, a0, b1, b0 });
+    }
+    cylinderCount = static_cast<GLsizei>(v.size()) - cylinderFirst;
+
     glGenVertexArrays(1, &hailVAO);
     glBindVertexArray(hailVAO);
     glGenBuffers(1, &hailVBO);
@@ -183,14 +207,16 @@ static void InitRain() {
 }
 
 static void InitLightning(); // 번개 VAO (아래 번개 부분)
+static void InitBirdMesh();  // 새 VAO (아래 새 떼 부분)
 
 void InitWeather() {
     // 비 구간(+앞뒤 여유) 구름 중 가장 높은 구름 꼭대기까지만 비가 보이게 (구름 높이가 제각각이라 map.cpp에서 계산)
-    rainCeiling = GetHighestCloudTop(RAIN_START_Z - 200.0f, RAIN_END_Z + 200.0f);
-    stormRainCeiling = GetHighestCloudTop(LIGHTNING_START_Z - 200.0f, LIGHTNING_END_Z + 200.0f); // 낙뢰 구간에도 비 (안개는 없음)
+    rainCeiling = GetHighestCloudTop(RAIN_START_Z - 200.0f, HAIL_END_Z + 200.0f); // 비 구간 + 우박 구간
+    stormRainCeiling = GetHighestCloudTop(LIGHTNING_START_Z - 200.0f, LIGHTNING_END_Z + 200.0f); // 낙뢰 구간에도 비 (안개도 낌)
     InitHailMesh();
     InitRain();
     InitLightning();
+    InitBirdMesh();
     particles.reserve(MAX_PARTICLES);
 }
 
@@ -201,12 +227,19 @@ static glm::vec3 RainBoxCenter() {
 
 static bool firstRainFrame = true;
 
+// 빗방울 상자가 비 구간이나 낙뢰 구간에 걸쳐 있는지 (아니면 빗방울 계산을 아예 건너뜀 → 렉 줄이기)
+static bool RainBoxNearRain(const glm::vec3& center) {
+    const float lo = center.z - RAIN_BOX_HALF.z, hi = center.z + RAIN_BOX_HALF.z;
+    return (hi >= RAIN_START_Z && lo < HAIL_END_Z) || (hi >= LIGHTNING_START_Z && lo < LIGHTNING_END_Z);
+}
+
 static void UpdateRain(float dt) {
     const glm::vec3 center = RainBoxCenter();
     if (firstRainFrame) {
         for (glm::vec3& d : rainDrops) d += center;
         firstRainFrame = false;
     }
+    if (!RainBoxNearRain(center)) return; // 비 안 오는 곳: 다시 들어오면 상자 밖 빗방울은 아래에서 반대편으로 옮겨짐
     const glm::vec3 size = RAIN_BOX_HALF * 2.0f;
     for (glm::vec3& d : rainDrops) {
         d += RAIN_VELOCITY * dt;
@@ -291,8 +324,8 @@ static const PartBox PLANE_PARTS[] = {
 };
 static const float MODEL_SCALE = 15.0f / 30.0f; // airplane.cpp PLANE_LENGTH 15 / 모델 원래 길이 30
 
-// 월드 → 비행기 모델 좌표 (airplane.cpp DrawAirplane과 같은 변환의 역)
-static glm::mat4 WorldToPlaneModel() {
+// 비행기 모델 좌표 → 월드 (airplane.cpp DrawAirplane과 같은 변환)
+static glm::mat4 PlaneModelToWorld() {
     const glm::vec3 forward = GetAirplaneForward();
     const glm::vec3 up = GetAirplaneUp();
     const glm::vec3 right = glm::normalize(glm::cross(up, forward));
@@ -301,7 +334,18 @@ static glm::mat4 WorldToPlaneModel() {
     model = glm::rotate(model, glm::radians(-GetAirplanePitch()), glm::vec3(1.0f, 0.0f, 0.0f)); // 기수 들림 = -X 회전
     model = glm::translate(model, glm::vec3(0.0f, -0.5f, 0.0f)); // DrawAirplane의 -BOX_SIZE.y * 0.5
     model = glm::scale(model, glm::vec3(MODEL_SCALE));
-    return glm::inverse(model);
+    return model;
+}
+
+// 월드 → 비행기 모델 좌표
+static glm::mat4 WorldToPlaneModel() {
+    return glm::inverse(PlaneModelToWorld());
+}
+
+// 피뢰침 꼭대기(공 가운데) 월드 위치. side = -1 왼쪽 날개, +1 오른쪽 날개
+static glm::vec3 RodTipWorld(int side) {
+    const glm::vec3 local(ROD_BASE_MODEL.x * side, ROD_BASE_MODEL.y + ROD_HEIGHT_MODEL, ROD_BASE_MODEL.z);
+    return glm::vec3(PlaneModelToWorld() * glm::vec4(local, 1.0f));
 }
 
 // 구(모델 좌표)가 상자 하나라도 닿으면 충돌. 닿은 면의 바깥 방향(모델 좌표)도 돌려줌
@@ -372,10 +416,10 @@ static void UpdateHail(float dt, const glm::vec3& prevPlane, const glm::vec3& pl
             p.velocity.y = std::max(-HAIL_MAX_SPEED, p.velocity.y - HAIL_GRAVITY * dt);
             p.position += p.velocity * dt;
 
-            // 비행기와 충돌 검사: 이번 프레임 이동을 3번 나눠서 봄 (빨라도 얇은 날개를 뚫고 지나가지 않게)
+            // 비행기와 충돌 검사: 이번 프레임 이동을 5번 나눠서 봄 (빨라도 얇은 날개를 뚫고 지나가지 않게)
             const float radius = (p.scale.x + p.scale.y + p.scale.z) / 3.0f / MODEL_SCALE;
-            for (int s = 1; s <= 3 && keep; ++s) {
-                const float t = s / 3.0f;
+            for (int s = 1; s <= 5 && keep; ++s) {
+                const float t = s / 5.0f;
                 // 비행기도 이번 프레임에 움직였으므로, 비행기 기준 상대 위치로 비교
                 const glm::vec3 world = glm::mix(before, p.position, t) + planeMove * (1.0f - t);
                 const glm::vec3 local = glm::vec3(toModel * glm::vec4(world, 1.0f));
@@ -420,6 +464,8 @@ struct Bolt {
     std::vector<BoltSegment> segments;
     glm::vec3 origin; // 구름 밑 시작점
     float age;
+    int rodSide;      // 0 = 땅/공중으로, -1/+1 = 왼쪽/오른쪽 피뢰침으로 (비행기를 따라 끝이 움직임)
+    glm::vec3 end;    // 칠 때의 끝점 (피뢰침 번개는 그릴 때 지금 피뢰침 위치로 옮김)
 };
 static std::vector<Bolt> bolts;
 static float nextStrikeTime = 0.0f;
@@ -447,6 +493,7 @@ static void AddJagged(std::vector<BoltSegment>& out, const glm::vec3& a, const g
 static void Strike(const CloudPuff& puff) {
     Bolt bolt;
     bolt.age = 0.0f;
+    bolt.rodSide = 0;
     // 구름 덩어리 아래쪽 안에서 시작 (구름에 가려진 채로 나오게)
     bolt.origin = puff.center + glm::vec3(Rand(-0.5f, 0.5f) * puff.size.x, -puff.size.y * 0.5f, Rand(-0.5f, 0.5f) * puff.size.z);
     const float height = bolt.origin.y - GROUND_Y;
@@ -471,7 +518,45 @@ static void Strike(const CloudPuff& puff) {
         const glm::vec3 dir = glm::normalize(glm::vec3(std::cos(angle) * Rand(0.5f, 1.1f), -1.0f, std::sin(angle) * Rand(0.5f, 1.1f)));
         AddJagged(bolt.segments, start, start + dir * len, 4, 0.28f, 0.55f, 0.2f);
     }
+    bolt.end = end;
     bolts.push_back(std::move(bolt));
+}
+
+// 피뢰침으로 치는 번개: 피뢰침 위쪽(조금 앞)의 먹구름 중 가장 가까운 구름에서 피뢰침 꼭대기로
+// 알맞은 구름이 없으면 false (그럼 평소처럼 아무 데나 침)
+static bool StrikeRod(const std::vector<CloudPuff>& puffs) {
+    const int side = Rand(0.0f, 1.0f) < 0.5f ? -1 : 1;
+    const glm::vec3 tip = RodTipWorld(side);
+    const CloudPuff* best = nullptr;
+    float bestDistance = 1e9f;
+    for (const CloudPuff& puff : puffs) {
+        const float bottom = puff.center.y - puff.size.y * 0.5f;
+        if (bottom < tip.y + 30.0f) continue;                                    // 피뢰침보다 충분히 위에 있는 구름만
+        if (puff.center.z < tip.z + 40.0f || puff.center.z > tip.z + 450.0f) continue; // 비행기 앞쪽 (화면에 보이게)
+        const float d = glm::length(glm::vec2(puff.center.x - tip.x, puff.center.z - tip.z));
+        if (d > (bottom - tip.y) * 2.5f) continue; // 너무 옆으로 누운 번개가 되지 않게 (위쪽에 있는 구름만)
+        if (d < bestDistance) { bestDistance = d; best = &puff; }
+    }
+    if (!best) return false;
+
+    Bolt bolt;
+    bolt.age = 0.0f;
+    bolt.rodSide = side;
+    bolt.origin = best->center + glm::vec3(Rand(-0.3f, 0.3f) * best->size.x, -best->size.y * 0.5f, Rand(-0.3f, 0.3f) * best->size.z);
+    bolt.end = tip;
+    bolt.segments.reserve(MAX_BOLT_SEGMENTS);
+    AddJagged(bolt.segments, bolt.origin, tip, 6, 0.4f, 1.0f, 0.13f);
+    const size_t trunkCount = bolt.segments.size();
+    // 짧은 가지 1~2개 (공중에서 끝남)
+    const int branchCount = 1 + static_cast<int>(Rand(0.0f, 2.0f));
+    for (int i = 0; i < branchCount; ++i) {
+        const glm::vec3 start = bolt.segments[static_cast<size_t>(Rand(0.1f, 0.6f) * trunkCount)].a;
+        const float angle = Rand(0.0f, glm::two_pi<float>());
+        const glm::vec3 dir = glm::normalize(glm::vec3(std::cos(angle), -1.2f, std::sin(angle)));
+        AddJagged(bolt.segments, start, start + dir * (start.y - tip.y) * Rand(0.2f, 0.4f), 4, 0.28f, 0.55f, 0.2f);
+    }
+    bolts.push_back(std::move(bolt));
+    return true;
 }
 
 // 시간에 따른 밝기: 번쩍(1) → 잠깐 어두움 → 다시 번쩍 → 서서히 꺼짐
@@ -515,7 +600,9 @@ static void UpdateLightning(float dt) {
             for (const CloudPuff& puff : puffs)
                 if (puff.center.z > plane.z - LIGHTNING_VIEW_BEHIND && puff.center.z < plane.z + LIGHTNING_VIEW_AHEAD)
                     visible.push_back(&puff);
-            if (!visible.empty()) Strike(*visible[static_cast<size_t>(Rand(0.0f, 0.999f) * visible.size())]);
+            // 피뢰침 아이템 사용 중이면 번개 일부가 날개 끝 피뢰침으로 침 (HUD/hud.cpp)
+            const bool toRod = IsLightningRodActive() && Rand(0.0f, 1.0f) < ROD_STRIKE_CHANCE && StrikeRod(puffs);
+            if (!toRod && !visible.empty()) Strike(*visible[static_cast<size_t>(Rand(0.0f, 0.999f) * visible.size())]);
         }
     }
 
@@ -532,12 +619,316 @@ float GetLightningFlash() {
     return lightningFlash;
 }
 
+// ==================== 새 떼 (우박 구간과 낙뢰 구간 사이) ====================
+// 비행기 앞쪽 멀리서 새 떼(V자 대형)가 생겨서 비행기 쪽으로 덮쳐 옴.
+// 새는 생길 때 "그 순간 비행기가 있던 곳"을 바라보고, 그 방향으로 일직선으로만 날아감 (비행기를 따라오지 않음)
+// 모델: 몸통(위는 갈색, 배는 밝은 색) + 머리 + 눈 + 주황 부리 + 꽁지깃 + 날개(안쪽·바깥쪽 두 마디, 끝에 칼깃)
+//       날개는 어깨에서 위아래로 퍼덕이고, 바깥쪽 마디는 조금 늦게 더 크게 꺾여서 실제 새처럼 휘어짐
+static const float BIRD_ACTIVE_BEFORE = 500.0f;   // 새 떼 구간 이만큼 앞에서부터 새 떼가 날아오기 시작
+static const float BIRD_ACTIVE_END_MARGIN = 300.0f; // 새 떼 구간 끝 이만큼 앞까지만 새 떼를 만듦
+static const float BIRD_MIN_GAP = 0.7f, BIRD_MAX_GAP = 1.5f; // 새 떼와 다음 새 떼 사이 시간 (초). 예전 1.4 ~ 2.8
+static const float BIRD_SPAWN_AHEAD_MIN = 480.0f, BIRD_SPAWN_AHEAD_MAX = 680.0f; // 비행기 앞 이 거리에서 생김
+static const float BIRD_SPAWN_SIDE = 160.0f;      // 좌우로 이만큼까지 흩어져서 생김
+static const float BIRD_SPAWN_BELOW = 50.0f, BIRD_SPAWN_ABOVE = 70.0f; // 비행기보다 아래 ~ 위
+static const float BIRD_MIN_Y = 40.0f;            // 땅에 너무 붙지 않게
+static const float BIRD_MIN_SPEED = 70.0f, BIRD_MAX_SPEED = 90.0f; // 새가 날아오는 속도
+static const int   BIRD_FLOCK_MIN = 6, BIRD_FLOCK_MAX = 14; // 한 떼의 새 수. 예전 5 ~ 11
+static const float BIRD_SPACING_BACK = 5.0f;      // V자 대형: 한 줄 뒤로 갈 때마다 뒤로
+static const float BIRD_SPACING_SIDE = 4.5f;      // V자 대형: 한 줄 뒤로 갈 때마다 옆으로
+static const float BIRD_LIFE = 14.0f;             // 이 시간이 지나면 사라짐
+static const float BIRD_REMOVE_BEHIND = 200.0f;   // 비행기 뒤로 이만큼 지나가면 사라짐
+static const int   MAX_BIRDS = 220; // 예전 110
+static const float BIRD_SCALE = 0.6f;             // 새 크기 (모델 날개 길이 약 6.8 → 약 4, 비행기 길이 15)
+static const float BIRD_FLAP_ANGLE = 32.0f;       // 날갯짓 크기 (도)
+static const float BIRD_MIN_FLAP = 12.0f, BIRD_MAX_FLAP = 17.0f; // 날갯짓 빠르기 (라디안/초, 약 2~2.7번/초)
+// --- 깜짝 새 떼: 새 떼 구간이 아닌 곳에서도 한 판에 몇 번, 갑자기 가까이에서 나타남 ---
+static const int   SURPRISE_FLOCK_COUNT = 2;              // 한 판에 깜짝 새 떼 수 (위치는 실행할 때마다 무작위)
+static const float SURPRISE_FIRST_Z = 700.0f;             // 출발 공항 바로 위는 빼고 이 z부터
+static const float SURPRISE_BEFORE_DEST = 700.0f;         // 도착 공항 이만큼 앞까지
+static const float SURPRISE_ZONE_MARGIN = 400.0f;         // 새 떼 구간 앞뒤 이만큼은 빼고 (원래 새 떼와 안 겹치게)
+static const float SURPRISE_AHEAD_MIN = 260.0f, SURPRISE_AHEAD_MAX = 360.0f; // 평소보다 가까이에서 나타남
+static const int   SURPRISE_EXTRA_BIRDS = 4;              // 평소 떼보다 새가 더 많음
+
+struct BirdVertex {
+    glm::vec3 position;
+    glm::vec3 normal;
+    glm::vec4 color;
+};
+
+struct Bird {
+    glm::vec3 position;
+    glm::vec3 velocity;   // 생길 때 정한 뒤로 바뀌지 않음 (일직선)
+    glm::mat4 orientation; // 새 모델의 +Z(머리)가 velocity 방향
+    float scale;
+    float flapSpeed;
+    float flapPhase;
+    float age;
+};
+
+static std::vector<Bird> birds;
+static float nextFlockTime = 0.0f;
+static std::vector<float> surpriseFlockZ; // 깜짝 새 떼가 나타날 z (비행기가 이 z를 지나면 생김, 작은 것부터)
+static GLuint birdVAO, birdVBO;
+static GLint birdBodyFirst, birdInnerFirst, birdOuterFirst;
+static GLsizei birdBodyCount, birdInnerCount, birdOuterCount;
+
+static const glm::vec4 BIRD_BACK_COLOR(0.30f, 0.25f, 0.20f, 1.0f);   // 등, 날개 윗면 (갈색)
+static const glm::vec4 BIRD_BELLY_COLOR(0.80f, 0.77f, 0.70f, 1.0f);  // 배, 날개 아랫면 (밝은 베이지)
+static const glm::vec4 BIRD_HEAD_COLOR(0.22f, 0.20f, 0.18f, 1.0f);   // 머리 (진한 갈색)
+static const glm::vec4 BIRD_TIP_COLOR(0.10f, 0.09f, 0.09f, 1.0f);    // 칼깃 끝 (거의 검정)
+static const glm::vec4 BIRD_BEAK_COLOR(0.95f, 0.62f, 0.15f, 1.0f);   // 부리 (주황)
+static const glm::vec4 BIRD_EYE_COLOR(0.03f, 0.03f, 0.03f, 1.0f);    // 눈
+
+// 타원체 (center, 반지름 radius). 색은 법선이 위를 볼수록 topColor, 아래를 볼수록 bottomColor
+static void AddBirdEllipsoid(std::vector<BirdVertex>& v, const glm::vec3& center, const glm::vec3& radius,
+    const glm::vec4& topColor, const glm::vec4& bottomColor, int rings, int sectors) {
+    auto point = [&](int ring, int sector) {
+        const float lat = glm::pi<float>() * ring / rings;
+        const float lon = glm::two_pi<float>() * sector / sectors;
+        // 축이 Z(앞뒤)인 타원체: 링은 앞뒤 방향으로 나눔
+        const glm::vec3 d(std::sin(lat) * std::cos(lon), std::sin(lat) * std::sin(lon), std::cos(lat));
+        const glm::vec3 n = glm::normalize(d / radius);
+        const float t = glm::smoothstep(-0.35f, 0.35f, n.y);
+        return BirdVertex{ center + d * radius, n, glm::mix(bottomColor, topColor, t) };
+        };
+    for (int ring = 0; ring < rings; ++ring)
+        for (int sector = 0; sector < sectors; ++sector) {
+            const BirdVertex a = point(ring, sector), b = point(ring + 1, sector);
+            const BirdVertex c = point(ring + 1, sector + 1), d = point(ring, sector + 1);
+            v.insert(v.end(), { a, b, c, a, c, d });
+        }
+}
+
+static void AddBirdTriangle(std::vector<BirdVertex>& v, const glm::vec3& a, const glm::vec3& b, const glm::vec3& c, const glm::vec4& color) {
+    const glm::vec3 n = glm::normalize(glm::cross(b - a, c - a));
+    v.insert(v.end(), { { a, n, color }, { b, n, color }, { c, n, color } });
+}
+
+// 납작한 판(날개, 꽁지): 윗면(법선 위) + 아랫면(법선 아래), 두께 thickness.
+// outline = XZ 평면 위 외곽선 점들, fan = 부채꼴로 나눌 가운데 점. 색은 점마다 (윗면 색, 아랫면 색)
+static void AddBirdPlate(std::vector<BirdVertex>& v, const std::vector<glm::vec2>& outline, const glm::vec2& fan,
+    const std::vector<glm::vec4>& topColors, const std::vector<glm::vec4>& bottomColors, float thickness, float centerLift) {
+    const glm::vec3 up(0.0f, 1.0f, 0.0f), down(0.0f, -1.0f, 0.0f);
+    const float h = thickness * 0.5f;
+    const glm::vec4 topCenter = topColors[0], bottomCenter = bottomColors[0];
+    const size_t n = outline.size();
+    for (size_t i = 0; i < n; ++i) {
+        const size_t j = (i + 1) % n;
+        const glm::vec3 c(fan.x, centerLift, fan.y);
+        const glm::vec3 a(outline[i].x, 0.0f, outline[i].y), b(outline[j].x, 0.0f, outline[j].y);
+        // 윗면 (가운데가 살짝 솟은 날개 단면 느낌)
+        v.insert(v.end(), { { c + up * h, up, topCenter }, { a + up * h, up, topColors[i] }, { b + up * h, up, topColors[j] } });
+        // 아랫면
+        v.insert(v.end(), { { c + down * h, down, bottomCenter }, { b + down * h, down, bottomColors[j] }, { a + down * h, down, bottomColors[i] } });
+    }
+}
+
+static void InitBirdMesh() {
+    std::vector<BirdVertex> v;
+    // --- 몸통 + 머리 + 부리 + 눈 + 꽁지 (한 번에 그림). 모델 좌표: +Z = 머리 쪽, +Y = 위, 길이 약 3.3 ---
+    birdBodyFirst = 0;
+    AddBirdEllipsoid(v, glm::vec3(0.0f, 0.0f, 0.0f), glm::vec3(0.36f, 0.33f, 1.0f), BIRD_BACK_COLOR, BIRD_BELLY_COLOR, 8, 10);   // 몸통
+    AddBirdEllipsoid(v, glm::vec3(0.0f, 0.10f, 0.85f), glm::vec3(0.22f, 0.22f, 0.30f), BIRD_HEAD_COLOR, BIRD_BELLY_COLOR, 6, 8); // 목
+    AddBirdEllipsoid(v, glm::vec3(0.0f, 0.20f, 1.12f), glm::vec3(0.25f, 0.24f, 0.29f), BIRD_HEAD_COLOR, BIRD_HEAD_COLOR, 6, 8);  // 머리
+    for (int side = -1; side <= 1; side += 2)  // 눈 (머리 양옆)
+        AddBirdEllipsoid(v, glm::vec3(0.17f * side, 0.29f, 1.22f), glm::vec3(0.06f), BIRD_EYE_COLOR, BIRD_EYE_COLOR, 3, 5);
+    {   // 부리: 앞으로 뾰족한 사각뿔 (위아래가 살짝 납작)
+        const glm::vec3 tip(0.0f, 0.12f, 1.85f);
+        const glm::vec3 b0(-0.09f, 0.22f, 1.36f), b1(0.09f, 0.22f, 1.36f), b2(0.09f, 0.08f, 1.36f), b3(-0.09f, 0.08f, 1.36f);
+        AddBirdTriangle(v, b0, b1, tip, BIRD_BEAK_COLOR);
+        AddBirdTriangle(v, b1, b2, tip, BIRD_BEAK_COLOR * glm::vec4(0.85f, 0.85f, 0.85f, 1.0f));
+        AddBirdTriangle(v, b2, b3, tip, BIRD_BEAK_COLOR * glm::vec4(0.75f, 0.75f, 0.75f, 1.0f));
+        AddBirdTriangle(v, b3, b0, tip, BIRD_BEAK_COLOR * glm::vec4(0.85f, 0.85f, 0.85f, 1.0f));
+    }
+    {   // 꽁지깃: 뒤로 퍼지는 부채꼴 (끝이 살짝 갈라짐)
+        const std::vector<glm::vec2> tail = {
+            { 0.20f, -0.75f }, { 0.48f, -1.55f }, { 0.22f, -1.48f }, { 0.0f, -1.62f },
+            { -0.22f, -1.48f }, { -0.48f, -1.55f }, { -0.20f, -0.75f } };
+        std::vector<glm::vec4> top, bottom;
+        for (const glm::vec2& p : tail) {
+            const float k = glm::smoothstep(-0.8f, -1.55f, p.y); // 끝으로 갈수록 진하게
+            top.push_back(glm::mix(BIRD_BACK_COLOR, BIRD_TIP_COLOR, k));
+            bottom.push_back(glm::mix(BIRD_BELLY_COLOR, BIRD_BACK_COLOR, k));
+        }
+        const size_t first = v.size();
+        AddBirdPlate(v, tail, glm::vec2(0.0f, -0.95f), top, bottom, 0.06f, 0.0f);
+        for (size_t i = first; i < v.size(); ++i) v[i].position.y += 0.05f; // 몸통 뒤쪽 위에 붙임
+    }
+    birdBodyCount = static_cast<GLsizei>(v.size());
+
+    // --- 안쪽 날개 (오른쪽, 어깨 = 원점에서 +X로 1.45). 왼쪽은 X를 뒤집어서 그림 ---
+    birdInnerFirst = static_cast<GLint>(v.size());
+    {
+        const std::vector<glm::vec2> inner = {
+            { 0.0f, 0.42f }, { 0.75f, 0.47f }, { 1.45f, 0.40f },      // 앞쪽 가장자리 (살짝 둥글게)
+            { 1.45f, -0.48f }, { 1.05f, -0.58f }, { 0.55f, -0.62f }, { 0.0f, -0.55f } }; // 뒤쪽 가장자리 (깃털)
+        std::vector<glm::vec4> top(inner.size(), BIRD_BACK_COLOR), bottom(inner.size(), BIRD_BELLY_COLOR);
+        top[4] = top[5] = BIRD_BACK_COLOR * glm::vec4(0.8f, 0.8f, 0.8f, 1.0f); // 뒤쪽 깃털은 조금 진하게
+        AddBirdPlate(v, inner, glm::vec2(0.7f, -0.05f), top, bottom, 0.14f, 0.05f);
+    }
+    birdInnerCount = static_cast<GLsizei>(v.size()) - birdInnerFirst;
+
+    // --- 바깥쪽 날개 (팔꿈치 = 원점에서 +X로, 끝이 뒤로 젖혀지고 칼깃이 손가락처럼 갈라짐) ---
+    birdOuterFirst = static_cast<GLint>(v.size());
+    {
+        const std::vector<glm::vec2> outer = {
+            { 0.0f, 0.40f }, { 0.65f, 0.32f }, { 1.30f, 0.08f }, { 1.85f, -0.32f }, // 앞쪽 가장자리 → 날개 끝
+            { 1.50f, -0.36f }, { 1.62f, -0.66f },  // 칼깃 1
+            { 1.22f, -0.50f }, { 1.30f, -0.82f },  // 칼깃 2
+            { 0.92f, -0.56f }, { 0.92f, -0.84f },  // 칼깃 3
+            { 0.55f, -0.58f }, { 0.0f, -0.48f } };
+        std::vector<glm::vec4> top, bottom;
+        for (const glm::vec2& p : outer) {
+            const float k = glm::smoothstep(0.7f, 1.6f, glm::length(p)); // 끝으로 갈수록 검게
+            top.push_back(glm::mix(BIRD_BACK_COLOR, BIRD_TIP_COLOR, k));
+            bottom.push_back(glm::mix(BIRD_BELLY_COLOR, BIRD_TIP_COLOR, k * 0.8f));
+        }
+        AddBirdPlate(v, outer, glm::vec2(0.55f, -0.05f), top, bottom, 0.10f, 0.03f);
+    }
+    birdOuterCount = static_cast<GLsizei>(v.size()) - birdOuterFirst;
+
+    glGenVertexArrays(1, &birdVAO);
+    glBindVertexArray(birdVAO);
+    glGenBuffers(1, &birdVBO);
+    glBindBuffer(GL_ARRAY_BUFFER, birdVBO);
+    glBufferData(GL_ARRAY_BUFFER, v.size() * sizeof(BirdVertex), v.data(), GL_STATIC_DRAW);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(BirdVertex), reinterpret_cast<const void*>(offsetof(BirdVertex, position)));
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, sizeof(BirdVertex), reinterpret_cast<const void*>(offsetof(BirdVertex, color)));
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, sizeof(BirdVertex), reinterpret_cast<const void*>(offsetof(BirdVertex, normal)));
+    glEnableVertexAttribArray(2);
+    birds.reserve(MAX_BIRDS);
+
+    // 깜짝 새 떼 위치: 새 떼 구간(앞뒤 여유 포함)을 뺀 하늘 구간에서 무작위 (실행할 때마다 다름)
+    std::mt19937 surpriseRandom(std::random_device{}());
+    const float zoneLo = BIRD_START_Z - SURPRISE_ZONE_MARGIN, zoneHi = BIRD_END_Z + SURPRISE_ZONE_MARGIN;
+    const float lastZ = DEST_AIRPORT_POS.z - SURPRISE_BEFORE_DEST;
+    const float total = (zoneLo - SURPRISE_FIRST_Z) + (lastZ - zoneHi); // 고를 수 있는 길이
+    for (int i = 0; i < SURPRISE_FLOCK_COUNT; ++i) {
+        // 고를 수 있는 길이를 개수만큼 나눈 칸마다 하나씩 → 너무 붙어서 나오지 않게
+        const float u = (i + std::uniform_real_distribution<float>(0.1f, 0.9f)(surpriseRandom)) / SURPRISE_FLOCK_COUNT * total;
+        const float z = u < zoneLo - SURPRISE_FIRST_Z ? SURPRISE_FIRST_Z + u : zoneHi + (u - (zoneLo - SURPRISE_FIRST_Z));
+        surpriseFlockZ.push_back(z);
+    }
+    std::sort(surpriseFlockZ.begin(), surpriseFlockZ.end());
+}
+
+// 새 떼 하나 만들기: 비행기 앞쪽 멀리에 V자 대형으로. 방향 = 지금 비행기가 있는 곳 (이후로는 안 바뀜)
+static void SpawnFlock(const glm::vec3& plane, float aheadMin, float aheadMax, int extraBirds) {
+    glm::vec3 center = plane + GetAirplaneForward() * Rand(aheadMin, aheadMax);
+    center.x += Rand(-BIRD_SPAWN_SIDE, BIRD_SPAWN_SIDE);
+    center.y += Rand(-BIRD_SPAWN_BELOW, BIRD_SPAWN_ABOVE);
+    center.x = glm::clamp(center.x, -FLIGHT_HALF_WIDTH, FLIGHT_HALF_WIDTH);
+    center.y = std::max(center.y, BIRD_MIN_Y);
+
+    const glm::vec3 dir = glm::normalize(plane - center); // 처음 날아올 때 비행기가 있던 쪽
+    const float speed = Rand(BIRD_MIN_SPEED, BIRD_MAX_SPEED);
+    // 새의 방향 (+Z = 앞, +X = 옆, +Y = 위)
+    const glm::vec3 worldUp(0.0f, 1.0f, 0.0f);
+    glm::vec3 side = glm::cross(worldUp, dir);
+    side = glm::dot(side, side) < 1e-6f ? glm::vec3(1.0f, 0.0f, 0.0f) : glm::normalize(side);
+    const glm::vec3 up = glm::cross(dir, side);
+    glm::mat4 orientation(1.0f);
+    orientation[0] = glm::vec4(side, 0.0f);
+    orientation[1] = glm::vec4(up, 0.0f);
+    orientation[2] = glm::vec4(dir, 0.0f);
+
+    const int count = static_cast<int>(Rand(static_cast<float>(BIRD_FLOCK_MIN), BIRD_FLOCK_MAX + 0.999f)) + extraBirds;
+    for (int i = 0; i < count && static_cast<int>(birds.size()) < MAX_BIRDS; ++i) {
+        // V자: 0번이 맨 앞, 1·2번이 그 뒤 양옆, 3·4번이 그 뒤 ...
+        const int rank = (i + 1) / 2;
+        const float lr = (i % 2 == 1) ? 1.0f : -1.0f;
+        glm::vec3 offset = side * (lr * rank * BIRD_SPACING_SIDE) - dir * (rank * BIRD_SPACING_BACK);
+        offset += side * Rand(-1.0f, 1.0f) + up * Rand(-1.2f, 1.2f) - dir * Rand(-1.0f, 1.0f); // 줄이 너무 반듯하지 않게
+        Bird b;
+        b.position = center + offset;
+        b.velocity = dir * speed * Rand(0.98f, 1.02f);
+        b.orientation = orientation;
+        b.scale = BIRD_SCALE * Rand(0.85f, 1.15f);
+        b.flapSpeed = Rand(BIRD_MIN_FLAP, BIRD_MAX_FLAP);
+        b.flapPhase = Rand(0.0f, glm::two_pi<float>());
+        b.age = 0.0f;
+        birds.push_back(b);
+    }
+}
+
+static void UpdateBirds(float dt) {
+    const glm::vec3 plane = GetAirplanePosition();
+    const glm::vec3 forward = GetAirplaneForward();
+    for (Bird& b : birds) {
+        b.position += b.velocity * dt; // 일직선
+        b.flapPhase += b.flapSpeed * dt;
+        b.age += dt;
+    }
+    birds.erase(std::remove_if(birds.begin(), birds.end(), [&](const Bird& b) {
+        return b.age >= BIRD_LIFE || glm::dot(b.position - plane, forward) < -BIRD_REMOVE_BEHIND;
+        }), birds.end());
+
+    // 깜짝 새 떼: 정해 둔 z를 지나는 순간 가까이에서 한 떼
+    while (!surpriseFlockZ.empty() && plane.z >= surpriseFlockZ.front()) {
+        surpriseFlockZ.erase(surpriseFlockZ.begin());
+        SpawnFlock(plane, SURPRISE_AHEAD_MIN, SURPRISE_AHEAD_MAX, SURPRISE_EXTRA_BIRDS);
+    }
+
+    const bool active = plane.z >= BIRD_START_Z - BIRD_ACTIVE_BEFORE && plane.z <= BIRD_END_Z - BIRD_ACTIVE_END_MARGIN;
+    if (!active) return;
+    nextFlockTime -= dt;
+    if (nextFlockTime <= 0.0f) {
+        nextFlockTime = Rand(BIRD_MIN_GAP, BIRD_MAX_GAP);
+        SpawnFlock(plane, BIRD_SPAWN_AHEAD_MIN, BIRD_SPAWN_AHEAD_MAX, 0);
+    }
+}
+
+static void DrawBirds(const glm::mat4& viewProj, GLuint transformLoc) {
+    if (birds.empty()) return;
+    glBindVertexArray(birdVAO);
+    const float flapMax = glm::radians(BIRD_FLAP_ANGLE);
+    for (const Bird& b : birds) {
+        const float flap = std::sin(b.flapPhase);
+        // 날개를 내릴 때 몸이 살짝 올라감
+        const glm::vec3 bob = glm::vec3(b.orientation[1]) * (-0.12f * flap * b.scale);
+        glm::mat4 model = glm::translate(glm::mat4(1.0f), b.position + bob) * b.orientation;
+        model = glm::scale(model, glm::vec3(b.scale));
+        const glm::mat4 bodyMVP = viewProj * model;
+        glUniformMatrix4fv(transformLoc, 1, GL_FALSE, glm::value_ptr(bodyMVP));
+        glDrawArrays(GL_TRIANGLES, birdBodyFirst, birdBodyCount);
+
+        // 어깨 각도: 위로 살짝 든 상태(+6도)를 가운데로 위아래 퍼덕임
+        // 바깥쪽 마디는 조금 늦게(위상 0.6) 따라오며 더 크게 꺾임 → 날개가 채찍처럼 휘어짐
+        const float shoulder = glm::radians(6.0f) + flapMax * flap;
+        const float elbow = 0.55f * flapMax * std::sin(b.flapPhase - 0.6f);
+        for (int side = -1; side <= 1; side += 2) {
+            const float s = static_cast<float>(side);
+            glm::mat4 wing = glm::translate(model, glm::vec3(0.28f * s, 0.12f, 0.15f));
+            wing = glm::rotate(wing, shoulder * s, glm::vec3(0.0f, 0.0f, 1.0f));
+            glm::mat4 outer = glm::translate(wing, glm::vec3(1.42f * s, 0.0f, 0.0f));
+            outer = glm::rotate(outer, elbow * s, glm::vec3(0.0f, 0.0f, 1.0f));
+            if (side < 0) { // 왼쪽 = X 뒤집기
+                wing = glm::scale(wing, glm::vec3(-1.0f, 1.0f, 1.0f));
+                outer = glm::scale(outer, glm::vec3(-1.0f, 1.0f, 1.0f));
+            }
+            glUniformMatrix4fv(transformLoc, 1, GL_FALSE, glm::value_ptr(viewProj * wing));
+            glDrawArrays(GL_TRIANGLES, birdInnerFirst, birdInnerCount);
+            glUniformMatrix4fv(transformLoc, 1, GL_FALSE, glm::value_ptr(viewProj * outer));
+            glDrawArrays(GL_TRIANGLES, birdOuterFirst, birdOuterCount);
+        }
+    }
+}
+
 // ==================== 비 구간 안개 ====================
+// 비가 오는 구간 [startZ, endZ]의 안개: 들어가기 전부터 점점 짙어지고, 지나가면 점점 걷힘
+static float ZoneFog(float z, float startZ, float endZ) {
+    const float in = glm::smoothstep(startZ - RAIN_FOG_BEFORE, startZ, z);
+    const float out = 1.0f - glm::smoothstep(endZ, endZ + RAIN_FOG_AFTER, z);
+    return in * out;
+}
+
+// 비가 오는 곳(비 구간, 우박 구간, 낙뢰 구간)에는 전부 안개
 float GetRainFogAmount() {
     const float z = GetAirplanePosition().z;
-    const float in = glm::smoothstep(RAIN_START_Z - RAIN_FOG_BEFORE, RAIN_START_Z, z);  // 들어가기 전부터 점점 짙게
-    const float out = 1.0f - glm::smoothstep(RAIN_END_Z, RAIN_END_Z + RAIN_FOG_AFTER, z); // 지나가면 점점 걷힘
-    return in * out * GetItemFogScale(); // 눈뽕 아이템 사용 중이면 안개가 옅어짐 (HUD/hud.cpp)
+    const float fog = std::max(ZoneFog(z, RAIN_START_Z, HAIL_END_Z), ZoneFog(z, LIGHTNING_START_Z, LIGHTNING_END_Z)); // 비+우박 구간, 낙뢰 구간
+    return fog * GetItemFogScale(); // 눈뽕 아이템 사용 중이면 안개가 옅어짐 (HUD/hud.cpp)
 }
 
 glm::vec3 GetFogColor() {
@@ -555,6 +946,7 @@ void UpdateWeather(float deltaTime) {
     UpdateRain(deltaTime);
     UpdateHail(deltaTime, lastPlanePos, plane);
     UpdateLightning(deltaTime);
+    UpdateBirds(deltaTime);
     lastPlanePos = plane;
 }
 
@@ -562,6 +954,7 @@ void UpdateWeather(float deltaTime) {
 static void DrawRain(const glm::mat4& viewProj, GLuint transformLoc) {
     // 빗줄기 = 가늘고 긴 사각형(삼각형 2개). 선(GL_LINES)은 항상 1픽셀이라 잘 안 보여서 굵기가 있는 띠로 그림
     // 비행기가 빠르게 지나가므로 "비행기에서 본 상대 속도" 방향으로 늘여서 그림
+    if (!RainBoxNearRain(RainBoxCenter())) return;
     const glm::vec3 streak = (RAIN_VELOCITY - planeVelocity) * RAIN_STREAK_TIME;
     const glm::vec3 streakDir = glm::length(streak) > 1e-4f ? glm::normalize(streak) : glm::vec3(0.0f, -1.0f, 0.0f);
     // 카메라 위치 = 화면 가운데의 가장 가까운 점 (viewProj 역행렬로 되돌림)
@@ -574,8 +967,8 @@ static void DrawRain(const glm::mat4& viewProj, GLuint transformLoc) {
 
     rainVertices.clear();
     for (const glm::vec3& d : rainDrops) {
-        // 비 구간 또는 낙뢰 구간 안, 땅 위, 그 구간 구름 꼭대기 아래에만
-        const bool inRain = d.z >= RAIN_START_Z && d.z < RAIN_END_Z;
+        // 비 구간·우박 구간 또는 낙뢰 구간 안, 땅 위, 그 구간 구름 꼭대기 아래에만
+        const bool inRain = d.z >= RAIN_START_Z && d.z < HAIL_END_Z; // 비 구간 + 우박 구간
         const bool inStorm = d.z >= LIGHTNING_START_Z && d.z < LIGHTNING_END_Z;
         if (!inRain && !inStorm) continue;
         if (d.y <= GROUND_Y || d.y > (inRain ? rainCeiling : stormRainCeiling)) continue;
@@ -614,8 +1007,29 @@ static void DrawParticle(const glm::mat4& viewProj, GLuint transformLoc, const P
     else glDrawArrays(GL_TRIANGLES, sphereFirst, sphereCount);
 }
 
+// 피뢰침 아이템 사용 중: 날개 양 끝에 은색 막대 + 구리색 공
+static void DrawLightningRods(const glm::mat4& viewProj, GLuint transformLoc) {
+    if (!IsLightningRodActive()) return;
+    const glm::mat4 plane = PlaneModelToWorld();
+    for (int side = -1; side <= 1; side += 2) {
+        const glm::vec3 base(ROD_BASE_MODEL.x * side, ROD_BASE_MODEL.y, ROD_BASE_MODEL.z);
+        glm::mat4 rod = glm::translate(plane, base);
+        rod = glm::scale(rod, glm::vec3(ROD_RADIUS_MODEL, ROD_HEIGHT_MODEL, ROD_RADIUS_MODEL));
+        glUniformMatrix4fv(transformLoc, 1, GL_FALSE, glm::value_ptr(viewProj * rod));
+        glVertexAttrib4f(1, ROD_COLOR.r, ROD_COLOR.g, ROD_COLOR.b, ROD_COLOR.a);
+        glDrawArrays(GL_TRIANGLES, cylinderFirst, cylinderCount);
+
+        glm::mat4 tip = glm::translate(plane, base + glm::vec3(0.0f, ROD_HEIGHT_MODEL, 0.0f));
+        tip = glm::scale(tip, glm::vec3(ROD_TIP_RADIUS_MODEL));
+        glUniformMatrix4fv(transformLoc, 1, GL_FALSE, glm::value_ptr(viewProj * tip));
+        glVertexAttrib4f(1, ROD_TIP_COLOR.r, ROD_TIP_COLOR.g, ROD_TIP_COLOR.b, ROD_TIP_COLOR.a);
+        glDrawArrays(GL_TRIANGLES, sphereFirst, sphereCount);
+    }
+}
+
 void DrawWeather(const glm::mat4& viewProj, GLuint transformLoc) {
     glBindVertexArray(hailVAO);
+    DrawLightningRods(viewProj, transformLoc);
     // 1) 떨어지는 우박 (불투명)
     for (const Particle& p : particles)
         if (p.type == ParticleType::Stone) DrawParticle(viewProj, transformLoc, p, 1.0f, 1.0f);
@@ -634,7 +1048,10 @@ void DrawWeather(const glm::mat4& viewProj, GLuint transformLoc) {
     glDisable(GL_BLEND);
     glVertexAttrib4f(1, 1.0f, 1.0f, 1.0f, 1.0f);
 
-    // 3) 비 (반투명 선)
+    // 3) 새 떼 (불투명, 정점마다 색)
+    DrawBirds(viewProj, transformLoc);
+
+    // 4) 비 (반투명 선)
     DrawRain(viewProj, transformLoc);
 }
 
@@ -649,7 +1066,15 @@ void DrawLightning(const glm::mat4& viewProj, GLuint transformLoc) {
     for (const Bolt& bolt : bolts) {
         const float intensity = BoltIntensity(bolt.age);
         if (intensity <= 0.0f) continue;
-        for (const BoltSegment& seg : bolt.segments) {
+        // 피뢰침 번개: 비행기가 움직인 만큼 끝을 지금 피뢰침 위치로 옮김 (구름 쪽은 그대로, 아래로 갈수록 많이)
+        const glm::vec3 shift = bolt.rodSide != 0 ? RodTipWorld(bolt.rodSide) - bolt.end : glm::vec3(0.0f);
+        const float span = std::max(bolt.origin.y - bolt.end.y, 1.0f);
+        auto follow = [&](const glm::vec3& p) {
+            return p + shift * glm::clamp((bolt.origin.y - p.y) / span, 0.0f, 1.0f);
+        };
+        for (const BoltSegment& original : bolt.segments) {
+            BoltSegment seg = original;
+            if (bolt.rodSide != 0) { seg.a = follow(seg.a); seg.b = follow(seg.b); }
             const float alpha = intensity * seg.brightness;
             const glm::vec4 core(LIGHTNING_CORE_COLOR, alpha);
             const glm::vec4 glowIn(LIGHTNING_GLOW_COLOR, alpha * 0.7f);
@@ -661,7 +1086,9 @@ void DrawLightning(const glm::mat4& viewProj, GLuint transformLoc) {
             side = glm::normalize(side);
             // 멀리 있어도 화면에서 너무 가늘어지지 않게 거리에 비례해 굵게
             const float coreHalf = std::max(seg.width, glm::length(toCamera) * 0.0011f * seg.width / 0.55f);
-            const glm::vec3 c = side * coreHalf, g = side * coreHalf * 8.0f;
+            // 둘레 빛은 선분 길이에 맞춰 제한 (가까이서 보면 짧은 선분마다 빛이 부채꼴로 튀어나와 보이지 않게)
+            const float glowHalf = std::min(coreHalf * 8.0f, std::max(coreHalf * 2.0f, glm::length(seg.b - seg.a) * 0.45f));
+            const glm::vec3 c = side * coreHalf, g = side * glowHalf;
             const RainVertex aOutL{ seg.a - g, glowOut }, aInL{ seg.a - c, core }, aInR{ seg.a + c, core }, aOutR{ seg.a + g, glowOut };
             const RainVertex bOutL{ seg.b - g, glowOut }, bInL{ seg.b - c, core }, bInR{ seg.b + c, core }, bOutR{ seg.b + g, glowOut };
             // 왼쪽 빛, 심, 오른쪽 빛 = 사각형 3개 (빛은 심 쪽에서 glowIn으로 시작해야 부드러움)
@@ -681,6 +1108,9 @@ void DrawLightning(const glm::mat4& viewProj, GLuint transformLoc) {
     glGetIntegerv(GL_CURRENT_PROGRAM, &program);
     const GLint fogAdditiveLoc = glGetUniformLocation(program, "fogAdditive");
     glUniform1i(fogAdditiveLoc, GL_TRUE); // 안개 속에서는 빛이 옅어지기만
+    // 번개는 아주 밝아서 안개를 뚫고 보이게: 번개를 그릴 때만 안개를 옅게
+    const GLint fogAmountLoc = glGetUniformLocation(program, "fogAmount");
+    glUniform1f(fogAmountLoc, GetRainFogAmount() * 0.35f);
 
     glUniformMatrix4fv(transformLoc, 1, GL_FALSE, glm::value_ptr(viewProj));
     glBindVertexArray(lightningVAO);
@@ -695,4 +1125,5 @@ void DrawLightning(const glm::mat4& viewProj, GLuint transformLoc) {
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glDisable(GL_BLEND);
     glUniform1i(fogAdditiveLoc, GL_FALSE);
+    glUniform1f(fogAmountLoc, GetRainFogAmount());
 }

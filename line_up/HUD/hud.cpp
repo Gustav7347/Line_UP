@@ -2,6 +2,7 @@
 #include "hud_font.h"   // 화면 글자용 비트맵 글꼴 (한글 포함, tools/make_hud_font.py로 생성)
 #include "airplane.h"
 #include "obstacle.h" // 안개가 시작되는 위치 (RAIN_START_Z - RAIN_FOG_BEFORE)
+#include "airport.h"  // 도착 공항 위치 (황금 구름을 도착 공항 앞까지 깔기)
 
 #include <algorithm>
 #include <cmath>
@@ -60,6 +61,12 @@ static float messageTime = 0.0f;
 static const float MESSAGE_DURATION = 2.5f;
 
 static std::mt19937 itemRandom(std::random_device{}());
+
+// 황금 구름에서 아이템을 얻으면 왼쪽 위(인벤토리 아래)에 아이템 이미지 + 획득 문구 카드가 잠깐 뜸
+static ItemType pickupItem = ItemType::None;
+static int pickupSlot = 0;
+static float pickupTime = 0.0f;           // 남은 시간 (초)
+static const float PICKUP_DURATION = 3.0f; // 카드가 보이는 시간
 
 static void ShowMessage(const std::u32string& text) {
     messageText = text;
@@ -154,7 +161,7 @@ static void InitGoldenClouds() {
     std::uniform_real_distribution<float> jitterZ(-150.0f, 150.0f), randomX(-320.0f, 320.0f), randomY(105.0f, 215.0f);
 
     // 1) 안개 구간에 들어가기 전에 눈뽕 1개, 보호막 1개를 반드시 얻을 수 있게:
-    //    안개 시작(z 1250) 전에 황금 구름 2개를 두고, 두 구름의 아이템을 눈뽕·보호막으로 고정 (순서는 무작위)
+    //    안개 시작(z 1600) 전에 황금 구름 2개를 두고, 두 구름의 아이템을 눈뽕·보호막으로 고정 (순서는 무작위)
     const float fogStartZ = RAIN_START_Z - RAIN_FOG_BEFORE;
     ItemType guaranteed[2] = { ItemType::EyeBoost, ItemType::Shield };
     if (random() % 2) std::swap(guaranteed[0], guaranteed[1]);
@@ -162,9 +169,9 @@ static void InitGoldenClouds() {
     goldenClouds.push_back({ glm::vec3(randomX(random), randomY(random), firstZ(random)), false, guaranteed[0] });
     goldenClouds.push_back({ glm::vec3(randomX(random), randomY(random), secondZ(random)), false, guaranteed[1] });
 
-    // 2) 나머지는 안개 구간부터 z 5600까지 고르게 나누고 앞뒤로 흔듦. 아이템은 통과할 때 무작위
+    // 2) 나머지는 안개 구간부터 도착 공항 500 앞까지 고르게 나누고 앞뒤로 흔듦. 아이템은 통과할 때 무작위
     const int rest = GOLDEN_CLOUD_COUNT - 2;
-    const float restStart = fogStartZ + 150.0f, restEnd = 5600.0f;
+    const float restStart = fogStartZ + 150.0f, restEnd = DEST_AIRPORT_POS.z - 500.0f;
     for (int i = 0; i < rest; ++i) {
         const float z = restStart + (restEnd - restStart) * i / std::max(1, rest - 1) + jitterZ(random);
         goldenClouds.push_back({ glm::vec3(randomX(random), randomY(random), z), false, ItemType::None });
@@ -204,7 +211,10 @@ static void PickUpItem(GoldenCloud& cloud) {
     const ItemType type = cloud.fixedItem != ItemType::None ? cloud.fixedItem : static_cast<ItemType>(pick(itemRandom));
     inventory[empty] = type;
     cloud.collected = true;
-    ShowMessage(U"황금 구름 통과! " + ItemName(type) + U" 획득 (" + std::u32string(1, U'1' + empty) + U"번 칸)");
+    // 왼쪽 위에 아이템 이미지와 획득 문구 표시 (DrawHud)
+    pickupItem = type;
+    pickupSlot = empty;
+    pickupTime = PICKUP_DURATION;
 }
 
 void DrawGoldenClouds(const glm::mat4& viewProj, GLuint transformLoc) {
@@ -319,6 +329,7 @@ void UpdateItems(float deltaTime) {
     lightningRodTime = std::max(0.0f, lightningRodTime - deltaTime);
     rocketBoostTime = std::max(0.0f, rocketBoostTime - deltaTime);
     messageTime = std::max(0.0f, messageTime - deltaTime);
+    pickupTime = std::max(0.0f, pickupTime - deltaTime);
 
     // 켜고 끌 때 약 0.5초 동안 서서히 바뀜
     const float t = 1.0f - std::exp(-6.0f * deltaTime);
@@ -383,6 +394,122 @@ static void AddText(float x, float y, const std::u32string& text, const glm::vec
     }
 }
 
+// ==================== 아이템 이미지 (16 x 16 픽셀 그림) ====================
+// 글자 하나가 픽셀 하나. '.' = 투명, 나머지 글자는 IconColor()의 색
+static const char* const ICON_EYE[16] = { // 눈뽕: 반짝이는 눈
+    "................",
+    ".......Y........",
+    "..Y....Y....Y...",
+    "...Y.......Y....",
+    "................",
+    "....OOOOOOOO....",
+    "..OOWWWWWWWWOO..",
+    ".OWWWWBBBBWWWWO.",
+    "OWWWWBBKKBBWWWWO",
+    "OWWWWBBKKBBWWWWO",
+    ".OWWWWBBBBWWWWO.",
+    "..OOWWWWWWWWOO..",
+    "....OOOOOOOO....",
+    "...Y.......Y....",
+    "..Y....Y....Y...",
+    ".......Y........",
+};
+static const char* const ICON_SHIELD[16] = { // 보호막: 파란 방패
+    "................",
+    "..OOOOOOOOOOOO..",
+    "..OLLBBBBBBBBO..",
+    "..OLBBBBBBBBBO..",
+    "..OLBBBBWWBBBO..",
+    "..OLBBBBWWBBBO..",
+    "..OBBBWWWWWWBO..",
+    "..OBBBWWWWWWBO..",
+    "..OBBBBBWWBBBO..",
+    "..OBBBBBWWBBBO..",
+    "...OBBBBBBBBO...",
+    "...OBBBBBBBBO...",
+    "....OBBBBBBO....",
+    ".....OBBBBO.....",
+    "......OBBO......",
+    ".......OO.......",
+};
+static const char* const ICON_ROD[16] = { // 피뢰침: 구리 공 + 막대 + 번개
+    ".......CC.......",
+    "......CHCC......",
+    "......CCCC......",
+    ".......CC.......",
+    ".......SS.....Y.",
+    ".......SS....YY.",
+    ".......SS...YY..",
+    ".......SS..YYYY.",
+    ".......SS....YY.",
+    ".......SS...YY..",
+    ".......SS...Y...",
+    ".......SS.......",
+    ".......SS.......",
+    ".....DDDDDD.....",
+    "....DDDDDDDD....",
+    "................",
+};
+static const char* const ICON_ROCKET[16] = { // 로켓 부스터: 불꽃을 뿜는 로켓
+    ".......RR.......",
+    "......RRRR......",
+    "......WWWW......",
+    ".....WWWWWW.....",
+    ".....WWBBWW.....",
+    ".....WBLBBW.....",
+    ".....WWBBWW.....",
+    ".....WWWWWW.....",
+    ".....WWWWWW.....",
+    "....RWWWWWWR....",
+    "...RRWWWWWWRR...",
+    "...RR.WWWW.RR...",
+    ".......FF.......",
+    "......FYYF......",
+    ".......YY.......",
+    ".......Y........",
+};
+
+static glm::vec4 IconColor(char c) {
+    switch (c) {
+    case 'Y': return { 1.00f, 0.90f, 0.25f, 1.0f }; // 노랑 (빛, 번개, 불꽃 끝)
+    case 'O': return { 0.10f, 0.12f, 0.20f, 1.0f }; // 진한 테두리
+    case 'W': return { 0.96f, 0.97f, 1.00f, 1.0f }; // 흰색
+    case 'B': return { 0.20f, 0.50f, 0.95f, 1.0f }; // 파랑
+    case 'L': return { 0.62f, 0.85f, 1.00f, 1.0f }; // 밝은 하늘색 (반사광)
+    case 'K': return { 0.05f, 0.05f, 0.08f, 1.0f }; // 검정 (눈동자)
+    case 'C': return { 0.90f, 0.55f, 0.20f, 1.0f }; // 구리색
+    case 'H': return { 1.00f, 0.85f, 0.60f, 1.0f }; // 구리 반짝임
+    case 'S': return { 0.72f, 0.74f, 0.78f, 1.0f }; // 은색 막대
+    case 'D': return { 0.40f, 0.42f, 0.48f, 1.0f }; // 어두운 회색 받침
+    case 'R': return { 0.90f, 0.18f, 0.15f, 1.0f }; // 빨강
+    case 'F': return { 1.00f, 0.45f, 0.10f, 1.0f }; // 주황 불꽃
+    default:  return { 0.0f, 0.0f, 0.0f, 0.0f };
+    }
+}
+
+static const char* const* ItemIcon(ItemType type) {
+    switch (type) {
+    case ItemType::EyeBoost:      return ICON_EYE;
+    case ItemType::Shield:        return ICON_SHIELD;
+    case ItemType::LightningRod:  return ICON_ROD;
+    case ItemType::RocketBooster: return ICON_ROCKET;
+    default:                      return nullptr;
+    }
+}
+
+// (x, y) = 그림 왼쪽 위, pixel = 그림 한 픽셀의 화면 크기
+static void AddIcon(float x, float y, ItemType type, float pixel, float alpha) {
+    const char* const* icon = ItemIcon(type);
+    if (!icon) return;
+    for (int row = 0; row < 16; ++row)
+        for (int col = 0; col < 16; ++col) {
+            glm::vec4 c = IconColor(icon[row][col]);
+            if (c.a <= 0.0f) continue;
+            c.a *= alpha;
+            AddRect(x + col * pixel, y + row * pixel, x + (col + 1) * pixel, y + (row + 1) * pixel, c);
+        }
+}
+
 // 소수 한 자리 글자로 (12.3)
 static std::u32string OneDecimal(float value) {
     const int tenths = (int)std::ceil(value * 10.0f - 0.001f);
@@ -439,6 +566,8 @@ void DrawHud(int width, int height, GLuint transformLoc) {
     std::u32string key = Number(width) + U"x" + Number(height) + U"|" + messageText + U"|"
         + Number(messageTime > 0.0f ? (int)(std::min(1.0f, messageTime / 0.5f) * 20.0f) : -1);
     for (const auto& l : lines) key += U"|" + l.first;
+    // 획득 카드는 나타나고 사라질 때 움직이므로 1/60초 단위로 다시 만듦 (보이는 3초 동안만)
+    key += U"|" + Number(pickupTime > 0.0f ? (int)(pickupTime * 60.0f) : -1);
     const bool changed = key != lastKey;
     lastKey = key;
     if (changed) {
@@ -450,6 +579,30 @@ void DrawHud(int width, int height, GLuint transformLoc) {
             glm::vec4(0.0f, 0.0f, 0.0f, 0.45f));
         for (size_t i = 0; i < lines.size(); ++i)
             AddText(left, top + line * i, lines[i].first, lines[i].second, scale);
+
+        // --- 왼쪽 위(인벤토리 아래): 아이템 획득 카드 = 아이템 이미지 + "아이템 획득!" ---
+        //     처음 0.25초 동안 왼쪽에서 미끄러져 들어오고, 마지막 0.5초 동안 흐려지며 사라짐
+        if (pickupTime > 0.0f && pickupItem != ItemType::None) {
+            const float shown = PICKUP_DURATION - pickupTime;
+            const float slide = 1.0f - glm::smoothstep(0.0f, 0.25f, shown);
+            const float alpha = std::min(1.0f, pickupTime / 0.5f);
+            const float pixel = 3.0f * scale;            // 이미지 한 픽셀 = 3배 (16 x 16 → 48 x 48)
+            const float iconSize = 16.0f * pixel;
+            const float big = scale * 1.5f;
+            const std::u32string title = U"아이템 획득!";
+            const std::u32string detail = ItemName(pickupItem) + U" (" + std::u32string(1, U'1' + pickupSlot) + U"번 칸, " + std::u32string(1, U'1' + pickupSlot) + U"키로 사용)";
+            const float textW = std::max(TextWidth(title, big), TextWidth(detail, scale));
+            const float cardW = 8 * scale + iconSize + 10 * scale + textW + 10 * scale;
+            const float cardH = iconSize + 12 * scale;
+            const float x = left - 8 * scale - slide * (cardW + left);
+            const float y = top + line * lines.size() + 12 * scale;
+            AddRect(x - 2 * scale, y - 2 * scale, x + cardW + 2 * scale, y + cardH + 2 * scale, glm::vec4(1.0f, 0.82f, 0.2f, 0.9f * alpha)); // 금색 테두리
+            AddRect(x, y, x + cardW, y + cardH, glm::vec4(0.05f, 0.06f, 0.10f, 0.85f * alpha));
+            AddIcon(x + 8 * scale, y + 6 * scale, pickupItem, pixel, alpha);
+            const float tx = x + 8 * scale + iconSize + 10 * scale;
+            AddText(tx, y + 8 * scale, title, glm::vec4(1.0f, 0.88f, 0.3f, alpha), big);
+            AddText(tx, y + 8 * scale + 26 * scale, detail, glm::vec4(1.0f, 1.0f, 1.0f, alpha), scale);
+        }
 
         // --- 위쪽 가운데: 알림 (마지막 0.5초 동안 흐려지며 사라짐) ---
         if (messageTime > 0.0f && !messageText.empty()) {
