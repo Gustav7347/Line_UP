@@ -9,6 +9,7 @@
 //                 안 맞은 우박은 바닥까지 떨어진 뒤 사라짐
 // z 4000 ~ 4500 : 평범한 하얀 구름 (잠깐 쉬어 가는 구간)
 // z 4500 ~ 5500 : 낙뢰 구간. 구름이 먹구름으로 바뀌고 (map.cpp) 구름에서 번개가 아래로 내리침
+//                 비도 내림 (빗줄기만, 안개는 없음)
 // z 5500 ~ 6000 : 하얀 구름 → 도착 공항 (airport.h DEST_AIRPORT_POS z = 6000)
 inline constexpr float RAIN_START_Z = 1500.0f;
 inline constexpr float RAIN_END_Z = 2600.0f;

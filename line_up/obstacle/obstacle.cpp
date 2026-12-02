@@ -114,6 +114,7 @@ static GLuint rainVAO, rainVBO;
 static std::vector<glm::vec3> rainDrops;
 static std::vector<RainVertex> rainVertices;
 static float rainCeiling = CLOUD_HIGHEST_Y; // 빗줄기가 보이는 가장 높은 곳 (InitWeather에서 구름 높이로 정함)
+static float stormRainCeiling = CLOUD_HIGHEST_Y; // 낙뢰 구간 비가 보이는 가장 높은 곳
 
 // 반지름 1 구 (위도 lat0 ~ lat1 부분만). 우박 = 전체, 반쪽 = 위 절반
 static void AddSphere(std::vector<WeatherVertex>& v, int rings, int sectors, float maxLatitude) {
@@ -186,6 +187,7 @@ static void InitLightning(); // 번개 VAO (아래 번개 부분)
 void InitWeather() {
     // 비 구간(+앞뒤 여유) 구름 중 가장 높은 구름 꼭대기까지만 비가 보이게 (구름 높이가 제각각이라 map.cpp에서 계산)
     rainCeiling = GetHighestCloudTop(RAIN_START_Z - 200.0f, RAIN_END_Z + 200.0f);
+    stormRainCeiling = GetHighestCloudTop(LIGHTNING_START_Z - 200.0f, LIGHTNING_END_Z + 200.0f); // 낙뢰 구간에도 비 (안개는 없음)
     InitHailMesh();
     InitRain();
     InitLightning();
@@ -572,9 +574,11 @@ static void DrawRain(const glm::mat4& viewProj, GLuint transformLoc) {
 
     rainVertices.clear();
     for (const glm::vec3& d : rainDrops) {
-        // 비 구간 안, 땅 위, 비 구간 구름 꼭대기 아래에만
-        if (d.z < RAIN_START_Z || d.z >= RAIN_END_Z) continue;
-        if (d.y <= GROUND_Y || d.y > rainCeiling) continue;
+        // 비 구간 또는 낙뢰 구간 안, 땅 위, 그 구간 구름 꼭대기 아래에만
+        const bool inRain = d.z >= RAIN_START_Z && d.z < RAIN_END_Z;
+        const bool inStorm = d.z >= LIGHTNING_START_Z && d.z < LIGHTNING_END_Z;
+        if (!inRain && !inStorm) continue;
+        if (d.y <= GROUND_Y || d.y > (inRain ? rainCeiling : stormRainCeiling)) continue;
         // 띠의 옆 방향 = 빗줄기 방향과 카메라 쪽 방향에 모두 수직 → 항상 카메라를 향한 넓은 면이 보임
         const glm::vec3 toCamera = camera - d;
         const float distance = glm::length(toCamera);
