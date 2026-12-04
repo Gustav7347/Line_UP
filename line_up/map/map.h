@@ -41,6 +41,7 @@ struct SkyLighting {
 };
 
 void UpdateDayNight(float deltaTime); // 시간 진행 (main 루프에서 매 프레임)
+void ResetDayNight();                 // 시작 시각(아침)으로 되돌림
 SkyLighting GetSkyLighting();
 glm::vec3 GetSunDirection();          // 비행기 → 해 방향 (달은 그 반대)
 

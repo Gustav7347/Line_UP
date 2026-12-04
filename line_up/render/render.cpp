@@ -275,6 +275,8 @@ void key_callback(GLFWwindow* window, int key, int scancode, int action, int mod
         return;
     }
 
+    if (IsBoardingActive() && key != GLFW_KEY_ESCAPE) return; // 탑승 연출 중에는 Esc(종료)만
+
     switch (key) {
     case GLFW_KEY_ESCAPE: glfwSetWindowShouldClose(window, GLFW_TRUE); break;
     case GLFW_KEY_1: case GLFW_KEY_2: case GLFW_KEY_3: case GLFW_KEY_4: case GLFW_KEY_5:
@@ -369,6 +371,9 @@ void DrawWorld(const glm::mat4& viewProj, GLuint transformLoc, bool showSky) {
     // --- 비행기(직육면체) ---
     DrawAirplane(viewProj, transformLoc);
 
+    // --- 탑승 연출 중: 탑승 계단, 열린 문, 줄지어 타는 승객 (HUD/hud.cpp). 미니맵에는 안 그림 ---
+    if (showSky) DrawPassengers(viewProj, transformLoc);
+
     // --- 도착 공항 안내: 떠 있는 화살표 + 초록 접근등 빛 (airport.cpp). 구름 너머로도 흐리게 보이게 구름 전에. 미니맵에는 안 그림 ---
     if (showSky) DrawDestinationGuides(viewProj, transformLoc);
 
@@ -432,10 +437,13 @@ void DrawScene() {
     float aspect = (float)width / (float)height;
     glViewport(0, 0, width, height);
     glm::mat4 viewProj = GetProjectionMatrix(aspect) * GetViewMatrix();
+    // 탑승 연출 중에는 비행기 오른쪽 앞에서 계단과 승객을 보는 카메라 (HUD/hud.cpp)
+    if (IsBoardingActive())
+        viewProj = glm::perspective(glm::radians(50.0f), aspect, 0.1f, 3200.0f) * GetBoardingViewMatrix();
     DrawWorld(viewProj, transformLoc);
 
-    // --- 1인칭일 때만: 오른쪽 아래 미니 뷰포트에 3인칭 시점 (viewport.cpp) ---
-    if (GetViewMode() == ViewMode::FirstPerson)
+    // --- 1인칭일 때만: 오른쪽 아래 미니 뷰포트에 3인칭 시점 (viewport.cpp). 탑승 연출 중에는 안 그림 ---
+    if (GetViewMode() == ViewMode::FirstPerson && !IsBoardingActive())
         DrawThirdPersonViewport(width, height, transformLoc);
 
     // --- 항상: 오른쪽 위 원형 미니맵 (viewport.cpp) ---

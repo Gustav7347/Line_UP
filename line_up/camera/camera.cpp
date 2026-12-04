@@ -29,7 +29,8 @@ void ToggleViewMode() {
     std::cout << (viewMode == ViewMode::FirstPerson ? "[시점] 1인칭 (조종석)" : "[시점] 3인칭") << std::endl;
 }
 
-ViewMode GetViewMode() { return viewMode; }
+// 추락 중에는 1인칭이었어도 밖에서 떨어지는 비행기를 보여 줌
+ViewMode GetViewMode() { return IsAirplaneCrashing() ? ViewMode::ThirdPerson : viewMode; }
 
 bool CameraHandleKey(int key) {
     switch (key) {
@@ -76,7 +77,7 @@ glm::mat4 GetViewMatrixFor(ViewMode mode) {
     // Q/E로 비행기가 좌우로 기울면(롤) up도 같이 기울어서 카메라도 함께 회전함
     float pitch = glm::radians(ORBIT_PITCH);
     float orbit = glm::radians(orbitAngle);
-    glm::vec3 up = GetAirplaneUp();
+    glm::vec3 up = IsAirplaneCrashing() ? glm::vec3(0.0f, 1.0f, 0.0f) : GetAirplaneUp(); // 추락 중에는 카메라가 같이 기울지 않음
     glm::vec3 right = glm::normalize(glm::cross(up, forward));
     glm::vec3 horizontal = -forward * std::cos(orbit) - right * std::sin(orbit);
     glm::vec3 offset = cameraRadius * (
@@ -107,7 +108,7 @@ glm::mat4 GetProjectionMatrixFor(ViewMode mode, float aspect) {
 }
 
 // 현재 시점 모드 기준
-glm::mat4 GetViewMatrix() { return GetViewMatrixFor(viewMode); }
-glm::mat4 GetProjectionMatrix(float aspect) { return GetProjectionMatrixFor(viewMode, aspect); }
+glm::mat4 GetViewMatrix() { return GetViewMatrixFor(GetViewMode()); }
+glm::mat4 GetProjectionMatrix(float aspect) { return GetProjectionMatrixFor(GetViewMode(), aspect); }
 
 glm::vec3 GetPlanePosition() { return GetAirplanePosition(); }

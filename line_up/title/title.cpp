@@ -165,6 +165,13 @@ void InitTitle() {
 
 bool IsTitleActive() { return titleActive; }
 
+void ShowTitle() {
+    titleActive = true;
+    titleStartTime = glfwGetTime();
+    lightningStart = -1.0;
+    lightningNext = randomWait();
+}
+
 void TitleHandleKey(GLFWwindow* window, int key) {
     switch (key) {
     case GLFW_KEY_ENTER:

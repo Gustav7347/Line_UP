@@ -113,6 +113,8 @@ void UpdateDayNight(float deltaTime) {
     dayPhase = std::fmod(dayPhase + deltaTime / DAY_NIGHT_PERIOD, 1.0f);
 }
 
+void ResetDayNight() { dayPhase = START_PHASE; }
+
 // 궤도: 동쪽(+X)에서 떠서 목적지(+Z) 쪽 하늘을 지나 서쪽(-X)으로 짐
 glm::vec3 GetSunDirection() {
     const float angle = glm::two_pi<float>() * dayPhase;

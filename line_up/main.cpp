@@ -10,6 +10,15 @@
 #include "obstacle.h"
 #include "hud.h"
 
+// 추락한 뒤: 모든 것을 처음 상태로 되돌리고 타이틀(메뉴) 화면으로
+static void ReturnToTitle() {
+    ResetAirplane();
+    ResetWeather();
+    ResetItems();
+    ResetDayNight();
+    ShowTitle();
+}
+
 int main() {
     if (!glfwInit()) return -1;
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
@@ -51,6 +60,20 @@ int main() {
 
         if (IsTitleActive()) {
             DrawTitle();
+        }
+        else if (IsBoardingActive()) {
+            // 타이틀에서 Enter → 승객 탑승 연출 → 안내 문구 → 그다음부터 조종 (HUD/hud.cpp)
+            UpdateBoarding(deltaTime);
+            DrawScene();
+        }
+        else if (IsAirplaneCrashing()) {
+            // 내구도 0: 조종 불가, 추락하면서 GAME OVER → 잠시 뒤 메뉴로
+            UpdateAirplaneCrash(deltaTime);
+            UpdateWeather(deltaTime);
+            UpdateItems(deltaTime);
+            UpdateDayNight(deltaTime);
+            DrawScene();
+            if (IsCrashFinished()) ReturnToTitle();
         }
         else {
             UpdateAirplane(deltaTime,

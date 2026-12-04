@@ -12,8 +12,9 @@
 static GLuint cubeVAO, cubeVBO[2]; // 0: 위치, 1: 색상
 // 직육면체 크기 (가로 X, 높이 Y, 깊이 Z)
 static const glm::vec3 BOX_SIZE(2.0f, 1.0f, 3.0f);
-// [테스트용] 구름 높이(구름 구역 y 100~200의 가운데 = 150)에서 시작. 원래대로: GROUND_Y + BOX_SIZE.y * 0.5f
-static glm::vec3 airplanePosition(0.0f, (CLOUD_REGION_MIN.y + CLOUD_REGION_MAX.y) * 0.5f, RUNWAY_START_Z + 3.0f);
+// 출발 공항 활주로 위(바닥)에서 시작 (테스트용 구름 높이 시작은 원래대로 되돌림)
+static const float ON_GROUND_Y = GROUND_Y + BOX_SIZE.y * 0.5f;
+static glm::vec3 airplanePosition(0.0f, ON_GROUND_Y, RUNWAY_START_Z + 3.0f);
 static float headingAngle = 0.0f;
 static float rollAngle = 0.0f;
 static float pitchAngle = 0.0f; // W/S: 기수 들기(+) / 숙이기(-), 보이는 기울기만
@@ -40,6 +41,9 @@ static const float MIN_BRAKE_SPEED = 20.0f;
 static const float STOP_ZONE_BEFORE_DEST = 300.0f;
 static const float TURN_SPEED = 45.0f;  // A/D 기수 방향 회전 속도 (도/초). 예전 90
 static const float ROLL_SPEED = 90.0f;  // Q/E 좌우 기울기(롤) 속도 (도/초). 예전 180
+static const float ROLL_RETURN_SPEED = 120.0f; // Q/E에서 손을 떼면 이 속도(도/초)로 왔던 방향을 되돌아가 수평으로 복귀
+// 이륙 속도 (km/h → 게임 속도 칸/초). 땅에 있을 때 이보다 느리면 W를 눌러도 기수가 안 들림
+static const float TAKEOFF_SPEED = TAKEOFF_SPEED_KMH / 3.6f / METERS_PER_UNIT;
 static const float ALTITUDE_SPEED = 15.0f; // 최대로 기울었을 때(MAX_PITCH)의 상승·하강 속도 (초당 높이). 예전 3
 static const float MAX_PITCH = 30.0f;   // W/S를 누르고 있을 때 최대 기울기 (도). 위·아래 같음
 // 목표 자세를 따라가는 빠르기 (1/초). 클수록 빠르게 따라가고, 작을수록 더 부드럽고 묵직함
@@ -136,10 +140,21 @@ void UpdateAirplane(float deltaTime, bool ascend, bool descend,
     bool turnLeft, bool turnRight, bool rollLeft, bool rollRight,
     bool accelerate, bool brake) {
     headingAngle += (static_cast<int>(turnLeft) - static_cast<int>(turnRight)) * TURN_SPEED * deltaTime;
-    rollAngle += (static_cast<int>(rollRight) - static_cast<int>(rollLeft)) * ROLL_SPEED * deltaTime;
+    const int rollInput = static_cast<int>(rollRight) - static_cast<int>(rollLeft);
+    if (rollInput != 0) {
+        rollAngle += rollInput * ROLL_SPEED * deltaTime; // Q/E를 누르는 동안만 회전
+    }
+    else {
+        // 손을 떼면 회전했던 방향을 거꾸로 되돌아가 원래 자세(롤 0)로 복귀
+        // (각도를 360으로 감싸지 않아서 여러 바퀴 돌았으면 그만큼 되감음)
+        const float back = ROLL_RETURN_SPEED * deltaTime;
+        rollAngle = std::abs(rollAngle) <= back ? 0.0f : rollAngle - std::copysign(back, rollAngle);
+    }
 
     headingAngle = std::remainder(headingAngle, 360.0f);
-    rollAngle = std::remainder(rollAngle, 360.0f);
+
+    // 이륙 조건: 바닥에 있을 때 TAKEOFF_SPEED_KMH(400 km/h)보다 느리면 W(기수 들기)가 안 먹힘 → 떠오를 수 없음
+    if (IsAirplaneOnGround() && flightSpeed * GetRocketSpeedMultiplier() < TAKEOFF_SPEED) ascend = false;
 
     // 현재 자세 -> 목표 자세로 slerp. t = 1 - e^(-k*dt) 라서 프레임 속도가 달라도 같은 빠르기로 따라감
     // 쿼터니언 slerp는 항상 가까운 쪽으로 돌고(예: 롤 179도 -> -179도도 2도만 회전), 짐벌 락이 없음
@@ -203,7 +218,81 @@ float GetAirplanePitch() {
     return pitchAngle;
 }
 
+float GetAirplaneSpeedKmh() {
+    return flightSpeed * GetRocketSpeedMultiplier() * METERS_PER_UNIT * 3.6f; // 칸/초 → m/s → km/h
+}
+
+float GetAirplaneAltitudeFeet() {
+    return std::max(0.0f, airplanePosition.y - ON_GROUND_Y) * FEET_PER_UNIT;
+}
+
+bool IsAirplaneOnGround() {
+    // 땅에서 Q/E로 기울이면 날개 끝 때문에 몸통이 살짝(최대 0.5) 들리므로 그만큼은 땅에 있는 것으로 봄
+    return airplanePosition.y <= ON_GROUND_Y + 0.6f;
+}
+
 glm::vec3 GetAirplaneUp() {
     // 쿼터니언으로 비행기 위쪽(0,1,0)을 회전 -> 카메라가 롤을 부드럽게 따라감
     return glm::normalize(bodyRotation * glm::vec3(0.0f, 1.0f, 0.0f));
+}
+
+// ==================== 내구도와 추락 ====================
+static const float CRASH_GRAVITY = 22.0f;        // 추락 가속도 (구름 높이에서 약 3.5초 만에 땅에 닿음)
+static const float CRASH_PITCH = 40.0f;          // 추락하며 기수가 숙여지는 각도 (도)
+static const float CRASH_ROLL = 45.0f;           // 추락하며 옆으로 기우는 각도 (도)
+static const float CRASH_SLIDE_DRAG = 1.8f;      // 땅에 부딪힌 뒤 미끄러지며 느려지는 정도 (1/초)
+static const float CRASH_END_DELAY = 2.5f;       // 땅에 부딪힌 뒤 메뉴로 돌아갈 때까지 (초)
+static const float CRASH_MIN_TIME = 4.0f;        // 낮은 곳에서 떨어져도 GAME OVER를 볼 수 있는 최소 시간 (초)
+static int durability = MAX_DURABILITY;
+static float crashTime = 0.0f;
+static float crashFallSpeed = 0.0f;
+static bool crashLanded = false;
+static float crashLandedTime = 0.0f;
+
+int GetAirplaneDurability() { return durability; }
+void DamageAirplane(int amount) { durability = std::max(0, durability - amount); }
+bool IsAirplaneCrashing() { return durability <= 0; }
+float GetCrashTime() { return crashTime; }
+bool IsCrashFinished() { return crashLandedTime >= CRASH_END_DELAY && crashTime >= CRASH_MIN_TIME; }
+
+void UpdateAirplaneCrash(float deltaTime) {
+    crashTime += deltaTime;
+
+    // 떨어지는 동안 기수가 숙여지고 옆으로 기움. 땅에 부딪히면 몸통이 바닥에 깔리며 미끄러지다 멈춤
+    rollAngle = crashLanded ? CRASH_ROLL * 0.25f : CRASH_ROLL;
+    const float targetPitch = crashLanded ? 0.0f : -CRASH_PITCH;
+    const float t = 1.0f - std::exp(-(crashLanded ? 5.0f : 1.2f) * deltaTime);
+    bodyRotation = glm::normalize(glm::slerp(bodyRotation, TargetBodyRotation(), t));
+    pitchRotation = glm::normalize(glm::slerp(pitchRotation, TargetPitchRotation(targetPitch), t));
+    pitchAngle = -glm::degrees(2.0f * std::atan2(pitchRotation.x, pitchRotation.w));
+
+    if (crashLanded) {
+        crashLandedTime += deltaTime;
+        flightSpeed *= std::exp(-CRASH_SLIDE_DRAG * deltaTime);
+    }
+    else crashFallSpeed += CRASH_GRAVITY * deltaTime;
+    airplanePosition += GetAirplaneForward() * flightSpeed * deltaTime;
+    airplanePosition.x = std::clamp(airplanePosition.x, -FLIGHT_HALF_WIDTH, FLIGHT_HALF_WIDTH);
+    airplanePosition.y -= crashFallSpeed * deltaTime;
+
+    // 기수, 꼬리, 날개 끝, 바퀴 중 가장 낮은 곳이 땅에 닿으면 부딪힌 것
+    const glm::quat rotation = bodyRotation * pitchRotation;
+    const glm::vec3 points[] = { { 0.0f, 0.3f, 7.5f }, { 0.0f, 1.0f, -7.5f }, { 7.5f, 0.6f, -0.5f }, { -7.5f, 0.6f, -0.5f }, { 0.0f, -0.5f, 0.0f } };
+    float lowest = 0.0f;
+    for (const glm::vec3& p : points) lowest = std::min(lowest, (rotation * p).y);
+    if (crashLanded || airplanePosition.y + lowest <= GROUND_Y) {
+        crashLanded = true;
+        crashFallSpeed = 0.0f;
+        airplanePosition.y = GROUND_Y - lowest;
+    }
+}
+
+void ResetAirplane() {
+    airplanePosition = glm::vec3(0.0f, ON_GROUND_Y, RUNWAY_START_Z + 3.0f);
+    headingAngle = rollAngle = pitchAngle = 0.0f;
+    bodyRotation = pitchRotation = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+    flightSpeed = 0.0f;
+    durability = MAX_DURABILITY;
+    crashTime = crashFallSpeed = crashLandedTime = 0.0f;
+    crashLanded = false;
 }
