@@ -1,6 +1,6 @@
 #include "map.h"
 #include "airplane.h"
-#include "obstacle.h" // 우박 구간 (HAIL_START_Z ~ HAIL_END_Z), 낙뢰 구간 (LIGHTNING_START_Z ~ LIGHTNING_END_Z)
+#include "obstacle.h"
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -12,7 +12,7 @@
 #include <fstream>
 #include <iostream>
 #include <string>
-#include "stb_image.h" // 스카이박스 이미지 로드 (구현부는 title.cpp에 있음)
+#include "stb_image.h"
 
 struct MapVertex {
     glm::vec3 position;
@@ -20,11 +20,12 @@ struct MapVertex {
     glm::vec3 normal; // (0,0,0)이면 조명 없이 원래 색 (선, 해)
 };
 
-// 구름 하나 = 뭉게 덩어리 4개. VBO 안에서 이어진 구간과 중심, 불투명도
+
 struct Cloud {
     GLint first;
     GLsizei count;
     glm::vec3 center;
+    float radius; // 덩어리를 모두 감싸는 구의 반지름 (시야 검사용)
 };
 
 static GLuint mapVAO, mapVBO;
@@ -38,20 +39,7 @@ static std::vector<glm::vec2> cloudTops;      // 구름마다 (중심 z, 꼭대�
 static const glm::vec3 UP(0.0f, 1.0f, 0.0f);
 static const glm::vec3 NO_NORMAL(0.0f);
 
-static void AddStrip(std::vector<MapVertex>& vertices, float minX, float maxX,
-    float minZ, float maxZ, float y, const glm::vec3& color) {
-    const glm::vec4 c(color, 1.0f);
-    const MapVertex a{ { minX, y, minZ }, c, UP };
-    const MapVertex b{ { minX, y, maxZ }, c, UP };
-    const MapVertex c2{ { maxX, y, maxZ }, c, UP };
-    const MapVertex d{ { maxX, y, minZ }, c, UP };
-    vertices.insert(vertices.end(), { a, b, c2, a, c2, d });
-}
 
-// ===== 해와 달 모양 =====
-// 원점에 XY 평면으로 만들어 두고, 그릴 때 궤도 위치로 옮기면서 비행기 쪽을 보게 돌림.
-// 해/달 자체는 빛을 내는 물체라서 조명을 받지 않음 (법선 0).
-// 바깥 테두리는 알파 0으로 퍼지게 해서 하늘색이 바뀌어도 자연스럽게 섞임.
 static void AddGlowDisc(std::vector<MapVertex>& vertices, float coreRadius, float glowRadius,
     const glm::vec4& centerColor, const glm::vec4& rimColor, const glm::vec4& glowColor) {
     constexpr int segments = 48;
@@ -75,7 +63,7 @@ static void AddGlowDisc(std::vector<MapVertex>& vertices, float coreRadius, floa
     }
 }
 
-// 달 표면의 어두운 무늬 (원판보다 살짝 앞에 그림)
+
 static void AddMoonSpot(std::vector<MapVertex>& vertices, glm::vec2 center, float radius) {
     constexpr int segments = 20;
     const glm::vec4 spotColor(0.70f, 0.72f, 0.76f, 1.0f);
@@ -106,7 +94,7 @@ static void AddSunAndMoon(std::vector<MapVertex>& vertices) {
     moonVertexCount = static_cast<GLsizei>(vertices.size()) - moonFirst;
 }
 
-// ===== 낮/밤 주기 =====
+
 static float dayPhase = START_PHASE; // 0~1: 한 바퀴 중 지금 위치 (0 = 해가 동쪽 지평선)
 
 void UpdateDayNight(float deltaTime) {
@@ -160,8 +148,7 @@ SkyLighting GetSkyLighting() {
     return sky;
 }
 
-// 타원체 뭉게 덩어리. 밝고 어두운 면은 셰이더의 햇빛 조명이 계산함
-// 하얀 구름 / 먹구름 색
+
 static const glm::vec3 WHITE_CLOUD_COLOR(1.0f, 0.99f, 0.96f);
 static const glm::vec3 DARK_CLOUD_COLOR(0.30f, 0.31f, 0.35f);
 static const glm::vec3 STORM_CLOUD_COLOR(0.24f, 0.25f, 0.31f); // 낙뢰 구간 먹구름 (조금 더 어둡고 푸르스름)
@@ -191,8 +178,7 @@ static void AddCloudPuff(std::vector<MapVertex>& vertices, const glm::vec3& cent
     }
 }
 
-// ===== 구름 모양: 구름마다 모양 종류, 덩어리 수·크기·배치, 방향, 크기가 전부 다름 =====
-// 뭉게구름(위로 봉긋), 넓게 퍼진 층구름, 높이 솟은 탑 구름, 길게 늘어진 구름, 작은 조각들이 모인 구름
+
 enum class CloudShape { Cumulus, Flat, Tower, Stretched, Scattered, Count };
 
 static std::vector<CloudPuff> MakeCloudShape(const glm::vec3& center, std::mt19937& random) {
@@ -272,8 +258,8 @@ static void AddClouds(std::vector<MapVertex>& vertices) {
     std::mt19937 random(std::random_device{}());
     std::uniform_real_distribution<float> fraction(0.15f, 0.85f);
 
-    // z = 9800까지 58줄 x 5칸 = 구름 290개 (z 8500까지 50줄일 때와 같은 촘촘함). rows, cols만 바꾸면 수 조절
-    constexpr int rows = 58;
+
+    constexpr int rows = 174;
     constexpr int cols = 5;
 
     // 불투명도: 0.1 ~ 0.9를 구름 수만큼 서로 다른 값으로 나눈 뒤 섞음 → 구름마다 전부 다름
@@ -282,8 +268,7 @@ static void AddClouds(std::vector<MapVertex>& vertices) {
         alphas[i] = 0.1f + 0.8f * i / (rows * cols - 1);
     std::shuffle(alphas.begin(), alphas.end(), random);
 
-    // 높이: CLOUD_LOWEST_Y ~ CLOUD_HIGHEST_Y를 구름 수만큼 서로 다른 값으로 나눈 뒤 섞음 → 구름마다 높낮이가 전부 다름
-    // (높이는 따로 섞어서 줄마다 고르게 퍼지게 함)
+
     std::vector<float> heights(rows * cols);
     for (int i = 0; i < rows * cols; ++i)
         heights[i] = CLOUD_LOWEST_Y + (CLOUD_HIGHEST_Y - CLOUD_LOWEST_Y) * i / (rows * cols - 1);
@@ -314,7 +299,10 @@ static void AddClouds(std::vector<MapVertex>& vertices) {
             float top = center.y;
             for (const CloudPuff& puff : puffs) top = std::max(top, puff.center.y + puff.size.y);
             cloudTops.push_back({ center.z, top });
-            clouds.push_back({ first, static_cast<GLsizei>(vertices.size()) - first, center });
+            float radius = 0.0f;
+            for (const CloudPuff& puff : puffs)
+                radius = std::max(radius, glm::length(puff.center - center) + std::max(puff.size.x, std::max(puff.size.y, puff.size.z)));
+            clouds.push_back({ first, static_cast<GLsizei>(vertices.size()) - first, center, radius });
         }
     }
 }
@@ -334,10 +322,7 @@ float GetHighestCloudTop(float minZ, float maxZ) {
     return highest < 0.0f ? CLOUD_HIGHEST_Y : highest; // 그 구간에 구름이 없으면 가장 높은 구름 높이
 }
 
-// ===== 스카이박스 =====
-// 낮 하늘(새털구름)과 밤 하늘(별, 은하수) 큐브맵 두 개를 GetSkyLighting()의 dayAmount 비율로 섞어서 그림.
-// → 낮에는 밝은 하늘, 해가 지면 점점 어두워지면서 별이 떠오름. 노을 때는 지평선 쪽에 노을색을 섞음.
-// 이미지: skybox/day_px.jpg ... night_nz.jpg (2048 x 2048, 면 12장). 실행 폴더(line_up/) 기준 경로
+
 static GLuint skyboxProgram = 0, skyboxVAO = 0;
 static GLuint dayCubemap = 0, nightCubemap = 0;
 static const GLint SKYBOX_DAY_UNIT = 2;   // 0번은 타이틀, 1번은 그림자 맵이 사용
@@ -458,19 +443,7 @@ void DrawSkybox(const glm::mat4& viewProj) {
 
 void InitMap() {
     std::vector<MapVertex> vertices;
-    constexpr float runwayHalfWidth = 14.0f;
-    constexpr float markingY = GROUND_Y + 0.04f;
-    const glm::vec3 asphalt(0.20f, 0.22f, 0.25f);
-    const glm::vec3 white(0.95f, 0.95f, 0.93f);
-    const glm::vec3 destination(0.95f, 0.68f, 0.18f);
 
-    AddStrip(vertices, -runwayHalfWidth, runwayHalfWidth, RUNWAY_START_Z, DESTINATION_Z, GROUND_Y, asphalt);
-    AddStrip(vertices, -13.0f, -12.5f, RUNWAY_START_Z, DESTINATION_Z, markingY, white);
-    AddStrip(vertices, 12.5f, 13.0f, RUNWAY_START_Z, DESTINATION_Z, markingY, white);
-    for (float z = RUNWAY_START_Z + 8.0f; z < DESTINATION_Z - 24.0f; z += 20.0f) {
-        AddStrip(vertices, -0.35f, 0.35f, z, z + 8.0f, markingY, white);
-    }
-    AddStrip(vertices, -12.0f, 12.0f, DESTINATION_Z - 24.0f, DESTINATION_Z, markingY, destination);
     triangleVertexCount = static_cast<GLsizei>(vertices.size());
 
     // 비행 범위의 좌우 경계를 활주로 구간에 선으로 표시한다.
@@ -512,7 +485,6 @@ void DrawMap(const glm::mat4& viewProj, GLuint transformLoc) {
     glDrawArrays(GL_LINES, triangleVertexCount, wallVertexCount);
 }
 
-// 해와 달: 비행기를 중심으로 ORBIT_RADIUS만큼 떨어진 곳에, 원판이 비행기 쪽을 보게 그림
 static void DrawSkyBody(const glm::mat4& viewProj, GLuint transformLoc,
     const glm::vec3& center, const glm::vec3& direction, GLint first, GLsizei count) {
     if (direction.y < -0.08f) return; // 지평선 아래로 완전히 내려가면 그리지 않음
@@ -533,8 +505,6 @@ void DrawSky(const glm::mat4& viewProj, GLuint transformLoc) {
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glDepthMask(GL_FALSE);
-    // 해/달은 카메라 시야 거리(far)보다 멀리 있어도 잘리지 않게 깊이를 far 위치(1.0)로 고정 (GL 3.2 이상)
-    // 고정된 깊이 1.0이 지운 깊이 1.0과 같아도 그려지도록 LEQUAL
     glEnable(GL_DEPTH_CLAMP);
     glDepthFunc(GL_LEQUAL);
     DrawSkyBody(viewProj, transformLoc, center, sunDir, sunFirst, sunVertexCount);
@@ -545,16 +515,26 @@ void DrawSky(const glm::mat4& viewProj, GLuint transformLoc) {
     glDisable(GL_BLEND);
 }
 
-// 반투명 구름: 불투명한 물체를 다 그린 뒤 마지막에 그려야 뒤의 물체가 비쳐 보임
+bool SphereInView(const glm::mat4& viewProj, const glm::vec3& center, float radius) {
+    const glm::mat4 m = glm::transpose(viewProj); // m[i] = viewProj의 i번째 행
+    const glm::vec4 planes[6] = { m[3] + m[0], m[3] - m[0], m[3] + m[1], m[3] - m[1], m[3] + m[2], m[3] - m[2] };
+    for (const glm::vec4& p : planes) {
+        const glm::vec3 n(p);
+        if (glm::dot(n, center) + p.w < -radius * glm::length(n)) return false; // 이 면 바깥으로 완전히 벗어남
+    }
+    return true;
+}
+
 void DrawClouds(const glm::mat4& viewProj, GLuint transformLoc) {
     glUniformMatrix4fv(transformLoc, 1, GL_FALSE, glm::value_ptr(viewProj));
     glBindVertexArray(mapVAO);
 
-    // 먼 구름부터 그려야 앞 구름 너머로 뒤 구름이 제대로 비침 (클립 좌표 z = 카메라에서의 깊이)
     std::vector<std::pair<float, const Cloud*>> order;
     order.reserve(clouds.size());
-    for (const Cloud& cloud : clouds)
+    for (const Cloud& cloud : clouds) {
+        if (!SphereInView(viewProj, cloud.center, cloud.radius)) continue;
         order.push_back({ (viewProj * glm::vec4(cloud.center, 1.0f)).z, &cloud });
+    }
     std::sort(order.begin(), order.end(),
         [](const auto& a, const auto& b) { return a.first > b.first; });
 
@@ -562,10 +542,8 @@ void DrawClouds(const glm::mat4& viewProj, GLuint transformLoc) {
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     for (const auto& item : order) {
         const Cloud& cloud = *item.second;
-        // 1) 깊이만 기록: 구름 하나 안에서 덩어리끼리 겹친 곳이 여러 번 섞여 진해지지 않게
         glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
         glDrawArrays(GL_TRIANGLES, cloud.first, cloud.count);
-        // 2) 가장 앞면만 한 번 색을 섞어서 그림 → 구름마다 정해진 불투명도 그대로
         glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
         glDepthMask(GL_FALSE);
         glDepthFunc(GL_LEQUAL);

@@ -18,15 +18,11 @@
 #include <glm/gtc/type_ptr.hpp>
 #include <glm/gtc/constants.hpp>
 #include <cstddef>
+#include <algorithm>
+#include <utility>
 
-// 이 파일 안에서만 쓰는 변수 (static)
 static GLuint shaderProgramID;
-static GLuint axisVAO, axisVBO[2]; // 좌표축용
-static int axisVertexCount = 0;
 
-// ===== 그림자 맵 =====
-// 해(또는 달)에서 장면을 한 번 내려다보며 깊이만 기록해 두고,
-// 화면을 그릴 때 그 깊이보다 뒤에 있는 점 = 빛이 가려진 점 = 그림자로 판단
 static const int   SHADOW_MAP_SIZE = 4096;   // 그림자 맵 해상도
 static const float SHADOW_HALF_SIZE = 300.0f; // 비행기 주변 이 범위(가로세로 600)에 그림자를 그림
 static const float SHADOW_LIGHT_DISTANCE = 800.0f;
@@ -58,11 +54,6 @@ static void InitShadowMap() {
     glBindTexture(GL_TEXTURE_2D, 0);
 }
 
-// ===== 헤드라이트 (밤에만) =====
-// 자동차 전조등처럼 비행기 기수에서 앞쪽으로 원뿔 모양 빛(스포트라이트)을 비춤.
-//  1) 셰이더 조명: 빛 원뿔 안에 있는 구름, 땅, 공항이 밝아짐 (airplane_fragment.glsl)
-//  2) 빛줄기: 기수에서 뻗어 나가는 반투명 원뿔을 더해서(가산 블렌딩) 빛이 나오는 게 보이게
-// 비행기 위치/방향은 airplane.cpp에서 읽기만 함
 static const glm::vec3 HEADLIGHT_LOCAL(0.0f, 0.8f, 7.9f);       // 비행기 기준 전조등 위치 (기수 끝 바로 앞)
 static const float HEADLIGHT_DOWN_DEG = 6.0f;                    // 자동차처럼 살짝 아래를 비춤
 static const float HEADLIGHT_INNER_DEG = 10.0f;                  // 이 각도 안은 가장 밝음
@@ -75,8 +66,7 @@ static GLsizei beamVertexCount = 0;
 static float headlightStrength = 0.0f;                           // 0 = 꺼짐(낮), 1 = 켜짐(밤)
 static glm::vec3 headlightPos(0.0f), headlightDir(0.0f, 0.0f, 1.0f);
 
-// 지금 비행기 자세 기준 전조등 위치/방향 (카메라 1인칭 계산과 같은 방식: 방향 + 롤 + 기울기)
-// W/S로 기수를 들거나 숙이면(GetAirplanePitch) 빛도 같이 위/아래를 비춤
+
 static void UpdateHeadlight(float dayAmount) {
     glm::vec3 forward = GetAirplaneForward();
     glm::vec3 up = GetAirplaneUp();
@@ -100,8 +90,7 @@ static void UpdateHeadlight(float dayAmount) {
     glUniform1f(glGetUniformLocation(shaderProgramID, "headlightRange"), HEADLIGHT_RANGE);
 }
 
-// 빛줄기 원뿔: 꼭짓점 = 원점, +Z 방향으로 길이 1, 끝 반지름 1 (그릴 때 늘림)
-// 크기가 다른 원뿔 6겹을 겹쳐서 가운데가 더 밝고 가장자리는 옅게. 끝으로 갈수록 어두워짐(= 투명)
+
 static void InitHeadlightBeam() {
     struct BeamVertex { glm::vec3 position; glm::vec4 color; };
     std::vector<BeamVertex> vertices;
@@ -162,9 +151,149 @@ static void DrawHeadlightBeam(const glm::mat4& viewProj, GLuint transformLoc) {
     glDisable(GL_BLEND);
 }
 
-// 좌표축 길이 (원점에서 양쪽으로)
-static const float AXIS_LEN = 5.0f;
 
+static float speedFeel = 0.0f, boostFeel = 0.0f, shakeTime = 0.0f;
+static float windTravel = 0.0f; // 바람 줄이 지나간 거리 (칸)
+
+struct VaporSample { glm::vec3 tip[2]; float strength; float age; };
+static std::vector<VaporSample> vaporTrail; // 앞 = 가장 최근
+static float vaporSampleTimer = 0.0f;
+static const float VAPOR_SAMPLE_STEP = 0.025f; // 이 시간(초)마다 날개 끝 위치를 남김
+
+float GetSpeedFeel() { return speedFeel; }
+float GetBoostFeel() { return boostFeel; }
+float GetSpeedShakeTime() { return shakeTime; }
+
+// 비행기 자세 (방향 + 롤 + W/S 기울기): 전조등과 같은 방식
+static void AirplaneAxes(glm::vec3& right, glm::vec3& up, glm::vec3& forward) {
+    forward = GetAirplaneForward();
+    up = GetAirplaneUp();
+    right = glm::normalize(glm::cross(up, forward));
+    up = glm::normalize(glm::cross(forward, right));
+    const glm::mat3 pitch = glm::mat3(glm::rotate(glm::mat4(1.0f), glm::radians(-GetAirplanePitch()), right));
+    forward = pitch * forward;
+    up = pitch * up;
+}
+
+void UpdateSpeedEffects(float deltaTime) {
+    const float kmh = GetAirplaneSpeedKmh();
+    const bool flying = !IsAirplaneCrashing() && !IsBoardingActive();
+    const float targetSpeed = flying ? glm::smoothstep(SPEED_FEEL_START_KMH, SPEED_FEEL_FULL_KMH, kmh) : 0.0f;
+    const float targetBoost = flying ? glm::smoothstep(SPEED_FEEL_FULL_KMH, BOOST_FEEL_FULL_KMH, kmh) : 0.0f;
+    const float follow = 1.0f - std::exp(-3.0f * deltaTime);
+    speedFeel += (targetSpeed - speedFeel) * follow;
+    boostFeel += (targetBoost - boostFeel) * follow;
+    shakeTime += deltaTime;
+    windTravel += kmh / 9.0f * deltaTime; // km/h → 칸/초 (1칸 = 2.5 m)
+
+    // 날개 끝 비행운: 일정 시간마다 양쪽 날개 끝 위치를 기록하고, 오래된 것은 지움
+    for (VaporSample& s : vaporTrail) s.age += deltaTime;
+    while (!vaporTrail.empty() && vaporTrail.back().age > VAPOR_TRAIL_TIME) vaporTrail.pop_back();
+    vaporSampleTimer += deltaTime;
+    if (vaporSampleTimer >= VAPOR_SAMPLE_STEP) {
+        vaporSampleTimer = 0.0f;
+        glm::vec3 right, up, forward;
+        AirplaneAxes(right, up, forward);
+        const glm::vec3 p = GetAirplanePosition() + up * 0.6f - forward * 0.8f; // 날개 끝 (airplane.cpp 추락 판정과 같은 점)
+        VaporSample s;
+        s.tip[0] = p + right * 7.4f;
+        s.tip[1] = p - right * 7.4f;
+        s.strength = speedFeel * speedFeel; // 아주 빠를 때만 진하게
+        s.age = 0.0f;
+        vaporTrail.insert(vaporTrail.begin(), s);
+    }
+}
+
+static GLuint speedVAO = 0, speedVBO = 0;
+static std::vector<float> speedVertices; // 위치 3 + 색 4
+
+// a → b 띠 (카메라를 향함). 두께와 색이 a에서 b로 바뀜
+static void AddRibbon(const glm::vec3& a, const glm::vec3& b, float wa, float wb, const glm::vec4& ca, const glm::vec4& cb, const glm::vec3& eye) {
+    const glm::vec3 along = b - a;
+    glm::vec3 side = glm::cross(along, eye - a);
+    if (glm::dot(side, side) < 1e-8f) return;
+    side = glm::normalize(side);
+    const glm::vec3 p[4] = { a + side * wa, a - side * wa, b - side * wb, b + side * wb };
+    const glm::vec4 c[4] = { ca, ca, cb, cb };
+    for (int i : { 0, 1, 2, 0, 2, 3 }) {
+        speedVertices.insert(speedVertices.end(), { p[i].x, p[i].y, p[i].z, c[i].r, c[i].g, c[i].b, c[i].a });
+    }
+}
+
+static void DrawSpeedVertices(GLuint transformLoc, const glm::mat4& viewProj) {
+    if (speedVertices.empty()) return;
+    if (speedVAO == 0) {
+        glGenVertexArrays(1, &speedVAO);
+        glBindVertexArray(speedVAO);
+        glGenBuffers(1, &speedVBO);
+        glBindBuffer(GL_ARRAY_BUFFER, speedVBO);
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 7 * sizeof(float), (void*)0);
+        glEnableVertexAttribArray(0);
+        glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, 7 * sizeof(float), (void*)(3 * sizeof(float)));
+        glEnableVertexAttribArray(1);
+        // 법선(2번)은 배열 없음 → 조명 없이 색 그대로
+    }
+    glBindVertexArray(speedVAO);
+    glBindBuffer(GL_ARRAY_BUFFER, speedVBO);
+    glBufferData(GL_ARRAY_BUFFER, speedVertices.size() * sizeof(float), speedVertices.data(), GL_STREAM_DRAW);
+    glUniformMatrix4fv(transformLoc, 1, GL_FALSE, glm::value_ptr(viewProj));
+    glDrawArrays(GL_TRIANGLES, 0, (GLsizei)(speedVertices.size() / 7));
+}
+
+// 날개 끝 하얀 비행운 + 화면 가장자리로 스쳐 지나가는 바람 줄
+static void DrawSpeedEffects(const glm::mat4& viewProj, GLuint transformLoc, const glm::vec3& eye) {
+    if (speedFeel < 0.01f && vaporTrail.empty()) return;
+    glEnable(GL_BLEND);
+    glDepthMask(GL_FALSE); // 반투명이라 깊이는 안 씀 (구름·비행기 뒤에서는 가려짐)
+
+    // --- 비행운: 날개 끝에서 뒤로 길게, 점점 넓고 옅어짐 ---
+    speedVertices.clear();
+    for (size_t i = 0; i + 1 < vaporTrail.size(); ++i) {
+        const VaporSample& a = vaporTrail[i];
+        const VaporSample& b = vaporTrail[i + 1];
+        if (glm::distance(a.tip[0], b.tip[0]) > 40.0f) continue; // 새 판으로 순간 이동한 곳은 잇지 않음
+        auto look = [&](const VaporSample& s) {
+            const float life = s.age / VAPOR_TRAIL_TIME;
+            const float fadeIn = std::min(1.0f, s.age / 0.08f); // 날개 끝에 딱 붙어서 시작하지 않게
+            return std::make_pair(0.10f + 0.7f * life, glm::vec4(0.95f, 0.97f, 1.0f, VAPOR_TRAIL_ALPHA * s.strength * (1.0f - life) * fadeIn));
+        };
+        const auto [wa, ca] = look(a);
+        const auto [wb, cb] = look(b);
+        if (ca.a <= 0.002f && cb.a <= 0.002f) continue;
+        for (int side = 0; side < 2; ++side) AddRibbon(a.tip[side], b.tip[side], wa, wb, ca, cb, eye);
+    }
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    DrawSpeedVertices(transformLoc, viewProj);
+
+
+    const float strength = SPEED_LINE_ALPHA * (speedFeel + 0.6f * boostFeel);
+    if (strength > 0.005f) {
+        speedVertices.clear();
+        glm::vec3 right, up, forward;
+        AirplaneAxes(right, up, forward);
+        const float far = 90.0f, span = 100.0f; // 카메라 앞 90칸에서 나타나 뒤 10칸에서 사라짐
+        const float length = std::max(2.0f, GetAirplaneSpeedKmh() / 9.0f * 0.06f); // 0.06초 동안 지나가는 거리
+        for (int i = 0; i < SPEED_LINE_COUNT; ++i) {
+            // 줄마다 정해진 자리 (난수 대신 고르게 흩어지는 값)
+            const float angle = i * 2.39996f;                          // 둘레 방향 (황금각)
+            const float radius = 11.0f + 22.0f * std::fmod(i * 0.618034f, 1.0f); // 카메라 축에서 떨어진 거리
+            const float offset = std::fmod(i * 0.381966f * 7.0f, 1.0f) * span;
+            const float z = far - std::fmod(windTravel * 1.15f + offset, span);
+            const float fade = glm::smoothstep(far, far - 30.0f, z) * glm::smoothstep(-10.0f, 5.0f, z); // 멀리서 서서히 나타남
+            if (fade <= 0.0f) continue;
+            const glm::vec3 head = eye + forward * z + (right * std::cos(angle) + up * std::sin(angle)) * radius;
+            const glm::vec4 bright(0.85f, 0.92f, 1.0f, strength * fade), clear(0.85f, 0.92f, 1.0f, 0.0f);
+            AddRibbon(head, head - forward * length, 0.045f, 0.01f, bright, clear, eye);
+        }
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE); // 빛이 더해짐
+        glUniform1i(glGetUniformLocation(shaderProgramID, "fogAdditive"), GL_TRUE); // 안개 속에서는 옅어짐
+        DrawSpeedVertices(transformLoc, viewProj);
+        glUniform1i(glGetUniformLocation(shaderProgramID, "fogAdditive"), GL_FALSE);
+    }
+    glDepthMask(GL_TRUE);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glDisable(GL_BLEND);
+}
 // 카메라 관련 변수/계산은 camera.cpp로 이동
 
 // 셰이더
@@ -207,64 +336,6 @@ void InitShader() {
     glVertexAttrib3f(2, 0.0f, 0.0f, 0.0f);
 }
 
-// 좌표축
-// 선분 하나(정점 2개)를 버퍼에 추가
-static void addLine(std::vector<float>& pos, std::vector<float>& col,
-    glm::vec3 a, glm::vec3 b, glm::vec3 c) {
-    pos.insert(pos.end(), { a.x, a.y, a.z, b.x, b.y, b.z });
-    col.insert(col.end(), { c.r, c.g, c.b, c.r, c.g, c.b });
-}
-
-// 축 하나 생성
-//  - 양(+)의 방향: 밝은 색 실선 + 끝에 화살촉
-//  - 음(-)의 방향: 어두운 색 점선
-static void buildAxis(std::vector<float>& pos, std::vector<float>& col,
-    glm::vec3 dir, glm::vec3 side, glm::vec3 color) {
-    glm::vec3 bright = color;
-    glm::vec3 dark = color * 0.35f;
-
-    // + 방향 실선
-    addLine(pos, col, glm::vec3(0.0f), dir * AXIS_LEN, bright);
-
-    // + 끝 화살촉 (두 방향으로 V자 2쌍 → 어느 각도에서 봐도 보이게)
-    glm::vec3 tip = dir * AXIS_LEN;
-    glm::vec3 back = dir * (AXIS_LEN - 0.4f);
-    glm::vec3 side2 = glm::cross(dir, side);
-    addLine(pos, col, tip, back + side * 0.2f, bright);
-    addLine(pos, col, tip, back - side * 0.2f, bright);
-    addLine(pos, col, tip, back + side2 * 0.2f, bright);
-    addLine(pos, col, tip, back - side2 * 0.2f, bright);
-
-    // - 방향 점선 (0.2 그리고 0.15 띄우기)
-    for (float t = 0.0f; t < AXIS_LEN; t += 0.35f) {
-        float t2 = t + 0.2f;
-        if (t2 > AXIS_LEN) t2 = AXIS_LEN;
-        addLine(pos, col, -dir * t, -dir * t2, dark);
-    }
-}
-
-void InitAxis() {
-    std::vector<float> pos, col;
-    buildAxis(pos, col, glm::vec3(1, 0, 0), glm::vec3(0, 1, 0), glm::vec3(1.0f, 0.0f, 0.0f)); // X: 빨강
-    buildAxis(pos, col, glm::vec3(0, 1, 0), glm::vec3(1, 0, 0), glm::vec3(0.0f, 1.0f, 0.0f)); // Y: 초록
-    buildAxis(pos, col, glm::vec3(0, 0, 1), glm::vec3(1, 0, 0), glm::vec3(0.0f, 0.0f, 1.0f)); // Z: 파랑
-    axisVertexCount = (int)(pos.size() / 3);
-
-    glGenVertexArrays(1, &axisVAO);
-    glBindVertexArray(axisVAO);
-    glGenBuffers(2, axisVBO);
-
-    glBindBuffer(GL_ARRAY_BUFFER, axisVBO[0]);
-    glBufferData(GL_ARRAY_BUFFER, pos.size() * sizeof(float), pos.data(), GL_STATIC_DRAW);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 0, (void*)0);
-    glEnableVertexAttribArray(0);
-
-    glBindBuffer(GL_ARRAY_BUFFER, axisVBO[1]);
-    glBufferData(GL_ARRAY_BUFFER, col.size() * sizeof(float), col.data(), GL_STATIC_DRAW);
-    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 0, (void*)0);
-    glEnableVertexAttribArray(1);
-}
-
 // 키 입력
 void key_callback(GLFWwindow* window, int key, int scancode, int action, int mods) {
     if (action != GLFW_PRESS && action != GLFW_REPEAT) return;
@@ -275,10 +346,17 @@ void key_callback(GLFWwindow* window, int key, int scancode, int action, int mod
         return;
     }
 
-    if (IsBoardingActive() && key != GLFW_KEY_ESCAPE) return; // 탑승 연출 중에는 Esc(종료)만
+    // ESC: 설정 창 열기 / 닫기 (HUD/hud.cpp). 열려 있는 동안 다른 키는 설정 창만 받음
+    if (key == GLFW_KEY_ESCAPE) {
+        if (action == GLFW_PRESS) { if (IsPauseMenuOpen()) ClosePauseMenu(); else OpenPauseMenu(); }
+        return;
+    }
+    if (IsPauseMenuOpen()) { PauseMenuHandleKey(key); return; }
+
+    if (action == GLFW_PRESS && (key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER)) CloseScoreboard(); // 점수판이 떠 있을 때만
+    if (IsBoardingActive()) return; // 탑승 연출 중에는 ESC(설정 창)만
 
     switch (key) {
-    case GLFW_KEY_ESCAPE: glfwSetWindowShouldClose(window, GLFW_TRUE); break;
     case GLFW_KEY_1: case GLFW_KEY_2: case GLFW_KEY_3: case GLFW_KEY_4: case GLFW_KEY_5:
         if (action == GLFW_PRESS) UseItemSlot(key - GLFW_KEY_1); // 인벤토리 1~5칸 아이템 사용 (HUD/hud.cpp)
         break;
@@ -286,11 +364,6 @@ void key_callback(GLFWwindow* window, int key, int scancode, int action, int mod
     }
 }
 
-// 장면 그리기
-
-// 좌표축 + 공항 + 비행기를 주어진 카메라로 그림
-// 주어진 카메라로 맵, 좌표축, 비행기를 그림
-// 그림자를 만드는 물체(공항 건물, 비행기, 활주로)만 빛 시점으로 깊이를 기록
 static void RenderShadowMap(const SkyLighting& sky, GLuint transformLoc) {
     // 비행기 바로 아래 땅을 중심으로, 앞쪽(진행 방향)을 조금 더 넓게 덮음
     glm::vec3 forward = GetAirplaneForward();
@@ -360,10 +433,7 @@ void DrawWorld(const glm::mat4& viewProj, GLuint transformLoc, bool showSky) {
     if (showSky) DrawSkybox(viewProj);            // 스카이박스: 낮 하늘 / 밤 별하늘 (map.cpp)
     if (showSky) DrawSky(viewProj, transformLoc); // 해와 달
     DrawMap(viewProj, transformLoc);
-    // --- 좌표축 (모델 변환 없음) ---
     glUniformMatrix4fv(transformLoc, 1, GL_FALSE, glm::value_ptr(viewProj));
-    glBindVertexArray(axisVAO);
-    glDrawArrays(GL_LINES, 0, axisVertexCount);
 
     // --- 출발 공항 (airport.cpp) ---
     DrawAirport(viewProj, transformLoc);
@@ -390,12 +460,18 @@ void DrawWorld(const glm::mat4& viewProj, GLuint transformLoc, bool showSky) {
     // --- 낙뢰 구간 번개 (obstacle.cpp). 구름 다음에 그려서 구름 속 부분은 가려짐. 미니맵에는 안 그림 ---
     if (showSky) DrawLightning(viewProj, transformLoc);
 
+    // --- 내구도가 줄면 엔진에 붙는 불과 연기 (obstacle.cpp). 미니맵에는 안 그림 ---
+    if (showSky) DrawEngineFire(viewProj, transformLoc);
+
     // --- 보호막 아이템 사용 중: 비행기를 감싸는 반투명 유리 구 (HUD/hud.cpp) ---
     DrawShieldBubble(viewProj, transformLoc);
 
     // --- 밤: 기수에서 앞으로 뻗는 헤드라이트 빛줄기 (구름 위에 더해짐) ---
     //     미니맵에도 그림 (위에서 보면 앞쪽으로 뻗는 빛 모양)
     DrawHeadlightBeam(viewProj, transformLoc);
+
+    // --- 빠르게 날 때: 날개 끝 비행운, 화면 가장자리로 스치는 바람 줄. 미니맵에는 안 그림 ---
+    if (showSky) DrawSpeedEffects(viewProj, transformLoc, cameraPos);
 
     // 이후에 그리는 테두리/미니맵 원 등에는 안개가 끼지 않게 끔
     glUniform1f(glGetUniformLocation(shaderProgramID, "fogAmount"), 0.0f);
@@ -442,6 +518,11 @@ void DrawScene() {
         viewProj = glm::perspective(glm::radians(50.0f), aspect, 0.1f, 3200.0f) * GetBoardingViewMatrix();
     DrawWorld(viewProj, transformLoc);
 
+    // --- 1인칭일 때만: 조종석 계기판과 핸들을 화면에 덮음 (HUD/hud.cpp, cockpit_overlay.png·yoke_sheet.png) ---
+    //     미니 뷰포트·미니맵·HUD 글자는 이 위에 그려짐
+    if (GetViewMode() == ViewMode::FirstPerson && !IsBoardingActive())
+        DrawCockpitOverlay(width, height);
+
     // --- 1인칭일 때만: 오른쪽 아래 미니 뷰포트에 3인칭 시점 (viewport.cpp). 탑승 연출 중에는 안 그림 ---
     if (GetViewMode() == ViewMode::FirstPerson && !IsBoardingActive())
         DrawThirdPersonViewport(width, height, transformLoc);
@@ -451,4 +532,7 @@ void DrawScene() {
 
     // --- 맨 위: 인벤토리·아이템 효과 글자 (HUD/hud.cpp) ---
     DrawHud(width, height, transformLoc);
+
+    // --- 그 위: ESC 설정 창 (열려 있을 때만, HUD/hud.cpp) ---
+    DrawPauseMenu(width, height, transformLoc);
 }

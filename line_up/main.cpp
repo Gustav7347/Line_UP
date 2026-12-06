@@ -9,13 +9,15 @@
 #include "airport.h"
 #include "obstacle.h"
 #include "hud.h"
+#include "sound.h"
 
-// 추락한 뒤: 모든 것을 처음 상태로 되돌리고 타이틀(메뉴) 화면으로
+
 static void ReturnToTitle() {
     ResetAirplane();
     ResetWeather();
     ResetItems();
     ResetDayNight();
+    ResetSound(); // 엔진·빗소리 끄고 다음 판에 다시 시동부터 (sound/sound.cpp)
     ShowTitle();
 }
 
@@ -44,11 +46,11 @@ int main() {
     InitShader();
     InitAirplane();
     InitAirport();  // 출발 공항 VAO 생성
-    InitAxis();
     InitMap();
     InitWeather(); // 비/우박 파티클 (obstacle.cpp)
     InitItems();   // 황금 구름 + 아이템 (HUD/hud.cpp)
     InitTitle(); // 타이틀 이미지 로드
+    InitSound(); // 효과음·엔진·빗소리 mp3 로드 (sound/sound.cpp)
     glfwSetKeyCallback(window, key_callback);
 
     double previousTime = glfwGetTime();
@@ -58,13 +60,32 @@ int main() {
         float deltaTime = std::min(static_cast<float>(currentTime - previousTime), 0.05f);
         previousTime = currentTime;
 
+        // ESC 설정 창 (HUD/hud.cpp): 마우스 처리, "메뉴 화면으로"를 눌렀으면 메뉴로, "게임 종료"면 창을 닫음
+        UpdatePauseMenu(window);
+        if (TakeReturnToMenuRequest()) ReturnToTitle();
+        if (TakeQuitGameRequest()) { glfwSetWindowShouldClose(window, GLFW_TRUE); continue; }
+        const bool paused = IsPauseMenuOpen() && !IsTitleActive();
+        UpdateSound(deltaTime, !paused && glfwGetKey(window, GLFW_KEY_SPACE) == GLFW_PRESS); // 엔진·빗소리 크기, 내구도·추락 소리
+
         if (IsTitleActive()) {
+            if (IsPauseMenuOpen()) ClosePauseMenu();
             DrawTitle();
+        }
+        else if (paused) {
+            DrawScene(); // 설정 창이 열려 있는 동안은 아무것도 움직이지 않음 (화면만 그대로 그리고 그 위에 창)
         }
         else if (IsBoardingActive()) {
             // 타이틀에서 Enter → 승객 탑승 연출 → 안내 문구 → 그다음부터 조종 (HUD/hud.cpp)
+            // 도착 공항에서 승객이 내릴 때도 같은 연출을 씀
             UpdateBoarding(deltaTime);
+            if (IsDeplaning()) { // 엔진 불·연기, 아이템 효과, 해와 달이 멈춰 보이지 않게
+                UpdateWeather(deltaTime);
+                UpdateItems(deltaTime);
+                UpdateDayNight(deltaTime);
+                UpdateSpeedEffects(deltaTime);
+            }
             DrawScene();
+            if (IsDeplaningFinished()) ReturnToTitle();
         }
         else if (IsAirplaneCrashing()) {
             // 내구도 0: 조종 불가, 추락하면서 GAME OVER → 잠시 뒤 메뉴로
@@ -72,6 +93,7 @@ int main() {
             UpdateWeather(deltaTime);
             UpdateItems(deltaTime);
             UpdateDayNight(deltaTime);
+            UpdateSpeedEffects(deltaTime);
             DrawScene();
             if (IsCrashFinished()) ReturnToTitle();
         }
@@ -89,12 +111,15 @@ int main() {
             UpdateWeather(deltaTime);  // 비 구간, 우박 낙하·충돌 (obstacle.cpp)
             UpdateItems(deltaTime);    // 황금 구름 통과 → 아이템 획득, 아이템 효과 남은 시간 (HUD/hud.cpp)
             UpdateDayNight(deltaTime); // 해와 달 공전 (map.cpp, DAY_NIGHT_PERIOD초에 한 바퀴)
+            UpdateSpeedEffects(deltaTime); // 빠를수록 바람 줄, 비행운, 넓은 화각, 떨림 (render.cpp)
+            UpdateArrival(deltaTime);  // 도착 공항에 멈추면 승객이 내리기 시작 (HUD/hud.cpp)
             DrawScene();
         }
 
         glfwSwapBuffers(window);
     }
 
+    ShutdownSound();
     glfwDestroyWindow(window);
     glfwTerminate();
     return 0;

@@ -1,4 +1,4 @@
-﻿#include "title.h"
+#include "title.h"
 
 #define STB_IMAGE_IMPLEMENTATION // stb_image 구현부는 프로젝트 전체에서 이 파일 한 곳에만
 #include "stb_image.h"
@@ -8,9 +8,6 @@
 #include <cmath>
 #include <algorithm>
 
-// ------------------------------------------------------------
-// 이미지 경로 (프로젝트 폴더 = 실행 작업 폴더 기준, glsl/ 폴더와 같은 위치)
-// ------------------------------------------------------------
 static const char* PATH_BG = "title.png";           // 1920x1080 배경
 static const char* PATH_LOGO = "title_logo.png";      // 947x236 로고
 static const char* PATH_BUTTON = "title_button.png";    // 724x72 PRESS ENTER
@@ -32,9 +29,7 @@ static const int   LIGHT_COLS = 4, LIGHT_ROWS = 2, LIGHT_FRAMES = 8;
 static const float FRAME_TIME = 0.05f;                 // 스프라이트 프레임당 시간(초)
 static const float LIGHT_WAIT_MIN = 2.0f, LIGHT_WAIT_MAX = 6.0f; // 번개 사이 대기(초)
 
-// ------------------------------------------------------------
-// 내부 상태
-// ------------------------------------------------------------
+
 struct TitleTex { GLuint id = 0; int w = 0, h = 0; };
 
 static TitleTex texBg, texLogo, texButton, texLightning, texRain;
@@ -47,9 +42,7 @@ static double lightningStart = -1.0;   // 재생 시작 시각 (-1 = 대기 중)
 static double lightningNext = 0.0;     // 다음 번개 시각
 static std::mt19937 rng{ std::random_device{}() };
 
-// ------------------------------------------------------------
-// 셰이더 (타이틀 전용 2D 셰이더, 파일 없이 코드에 포함)
-// ------------------------------------------------------------
+
 static const char* TITLE_VS = R"(
 #version 330 core
 layout (location = 0) in vec2 aCorner; // (0,0)=왼쪽 위, (1,1)=오른쪽 아래
@@ -84,9 +77,7 @@ static GLuint compileShader(GLenum type, const char* src) {
     return s;
 }
 
-// ------------------------------------------------------------
-// 텍스처 로드 (stb_image)
-// ------------------------------------------------------------
+
 static TitleTex loadTexture(const char* path) {
     TitleTex t;
     int ch;
@@ -184,10 +175,7 @@ void TitleHandleKey(GLFWwindow* window, int key) {
     }
 }
 
-// ------------------------------------------------------------
-// 그리기
-// ------------------------------------------------------------
-// 1920x1080 기준 화면을 실제 창에 꽉 차게(비율 유지, 넘치는 부분은 잘림) 맞추는 값
+
 static float fitScale, fitOffX, fitOffY;
 static int screenW, screenH;
 

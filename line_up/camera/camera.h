@@ -12,7 +12,7 @@ enum class ViewMode {
 void      ToggleViewMode();          // V키: 1인칭 <-> 3인칭
 ViewMode  GetViewMode();
 
-// 카메라 키 입력 처리 (P, R, +/-, ←/→). 처리했으면 true
+
 bool      CameraHandleKey(int key);
 
 // 비행기 위치/방향을 기준으로 매 프레임 계산
